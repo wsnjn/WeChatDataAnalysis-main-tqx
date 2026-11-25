@@ -1,0 +1,673 @@
+"""图片库：按 md5 聚合全账号的图片，附带 aeskey / 备注 / 同图分组。
+
+设计要点：
+- 一张图可能在多个会话里出现（md5 相同），聚合为一个条目，用「同图分组」告诉 AI 它们不是重复使用。
+- 每条记录保存完整载荷（带 aeskey），换图时直接复用，保证微信能正常显示。
+- 备注（name）由用户自己起，例如「复盘1」；生成时可以用这个名字指定用哪张图。
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import sqlite3
+import time
+from pathlib import Path
+from typing import Any, Optional
+
+from .app_paths import get_output_dir
+from .logging_config import get_logger
+from . import wechat_db_write as wdb
+
+logger = get_logger("image_library")
+
+_MD5_RE = re.compile(r'md5="([0-9a-fA-F]{32})"')
+_AES_RE = re.compile(r'aeskey="([0-9a-fA-F]{8,})"')
+
+
+def image_index_path() -> Path:
+    return get_output_dir() / "image_library.json"
+
+
+def _account_paths(account: Optional[str]) -> tuple[str, Path, str, str]:
+    name, db_path, key_hex = wdb._account_db(account)
+    account_dir = Path(db_path).parent.parent.parent
+    attach = account_dir / "msg" / "attach"
+    return name, Path(db_path), key_hex, str(attach)
+
+
+def _session_names(account_dir: Path, key_hex: str, work: Path) -> dict[str, str]:
+    import hashlib
+
+    plain = work / "_sess_names.db"
+    names: dict[str, str] = {}
+    try:
+        session_db = account_dir / "db_storage" / "session" / "session.db"
+        if not session_db.is_file():
+            return names
+        wdb.decrypt_db(session_db, key_hex, plain)
+        con = sqlite3.connect(str(plain))
+        try:
+            for (username,) in con.execute("select username from SessionTable"):
+                names["Msg_" + hashlib.md5(str(username).encode()).hexdigest()] = str(username)
+        finally:
+            con.close()
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("[img-lib] 读取会话名失败：%s", exc)
+    finally:
+        plain.unlink(missing_ok=True)
+    return names
+
+
+
+def _resource_ready_map(account, work: Path) -> dict[tuple[str, int], dict[int, int]]:
+    """(chat, local_id) -> {type: size}，来自 message_resource.db；size>0 才能克隆。"""
+    import sqlite3 as _sq
+
+    out: dict[tuple[str, int], dict[int, int]] = {}
+    try:
+        name, db_path, key_hex = wdb._account_db(account)
+        res_db = Path(db_path).parent / "message_resource.db"
+        if not res_db.is_file():
+            return out
+        plain = work / "_lib_res.db"
+        wdb.decrypt_db(res_db, key_hex, plain)
+        con = _sq.connect(str(plain))
+        try:
+            chats = {int(r[0]): str(r[1]) for r in con.execute("select rowid, user_name from ChatName2Id")}
+            rows = con.execute(
+                "select chat_id, message_local_id, message_id from MessageResourceInfo where message_local_type=3"
+            ).fetchall()
+            for chat_id, local_id, mid in rows:
+                chat = chats.get(int(chat_id))
+                if not chat:
+                    continue
+                sizes = {}
+                for rtype, size in con.execute("select type, size from MessageResourceDetail where message_id=?", (int(mid),)):
+                    if int(size or 0) > 0:
+                        sizes[int(rtype)] = int(size)
+                if sizes:
+                    out[(chat, int(local_id))] = sizes
+        finally:
+            con.close()
+        plain.unlink(missing_ok=True)
+    except Exception:  # noqa: BLE001
+        return out
+    return out
+
+
+def _scope_chat() -> str:
+    p = get_output_dir() / "library_scope.json"
+    try:
+        return str(json.loads(p.read_text(encoding="utf-8")).get("chat") or "")
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+
+def _ensure_preview_copy(chat_dir: Path, local_id: int, create_time: int, md5: str) -> bool:
+    """若缺少 <md5>.dat 预览文件，从微信自己命名的 <local_id>_<create_time>.dat 复制一份。"""
+    import shutil
+
+    if not chat_dir.is_dir():
+        return False
+    target = chat_dir / f"{md5}.dat"
+    if target.is_file():
+        return True
+    month = time.strftime("%Y-%m", time.localtime(int(create_time or 0)))
+    for folder in (chat_dir / month / "Img", chat_dir / "Img"):
+        if not folder.is_dir():
+            continue
+        src = folder / f"{local_id}_{create_time}.dat"
+        if src.is_file():
+            try:
+                shutil.copyfile(src, target)
+                thumb = folder / f"{local_id}_{create_time}_t.dat"
+                if thumb.is_file():
+                    shutil.copyfile(thumb, chat_dir / f"{md5}_t.dat")
+                return True
+            except OSError:
+                return False
+    return False
+
+def build_index(account: Optional[str] = None) -> dict[str, Any]:
+    """扫描全账号的图片消息，按 md5 聚合。只读。"""
+    name, db_path, key_hex, attach = _account_paths(account)
+    work = wdb.backup_root_for(name) / "_work"
+    work.mkdir(parents=True, exist_ok=True)
+    plain = work / "_img_index.db"
+    entries: dict[str, dict[str, Any]] = {}
+    work_dir = work
+    ready = _resource_ready_map(account, work_dir)
+    try:
+        wdb._release_native_core()
+        wdb.decrypt_db(db_path, key_hex, plain)
+        names = _session_names(Path(attach).parent.parent, key_hex, work)
+        con = sqlite3.connect(str(plain))
+        con.row_factory = sqlite3.Row
+        tables = [r[0] for r in con.execute("select name from sqlite_master where type='table' and name like 'Msg_%'")]
+        for table in tables:
+            chat = names.get(table, "")
+            _scope = _scope_chat()
+            if _scope and chat != _scope:
+                continue
+            chat_dir = Path(attach) / __import__("hashlib").md5(chat.encode()).hexdigest() if chat else None
+            try:
+                rows = con.execute(
+                    f'select local_id, message_content, WCDB_CT_message_content, create_time from "{table}" where local_type=3'
+                ).fetchall()
+            except sqlite3.Error:
+                continue
+            for row in rows:
+                text = wdb._payload_text(row["message_content"], row["WCDB_CT_message_content"])
+                m = _MD5_RE.search(text or "")
+                a = _AES_RE.search(text or "")
+                if not m or not a:
+                    continue
+                md5 = m.group(1).lower()
+                sizes = ready.get((chat, int(row["local_id"]))) or {}
+                cloneable = bool(sizes.get(131073))
+                entry = entries.get(md5)
+                if entry is None:
+                    entry = {
+                        "md5": md5,
+                        "aeskey": a.group(1),
+                        "cloneable": cloneable,
+                        "src_chat": chat,
+                        "src_local_id": int(row["local_id"]),
+                        "sizes": sizes,
+                        "payload": text,
+                        "chats": [],
+                        "samples": [],
+                        "months": [],
+                        "size": 0,
+                    }
+                    entries[md5] = entry
+                if chat and chat not in entry["chats"]:
+                    entry["chats"].append(chat)
+                if len(entry["samples"]) < 5:
+                    entry["samples"].append({"table": table, "local_id": int(row["local_id"]), "chat": chat})
+                month = time.strftime("%Y-%m", time.localtime(int(row["create_time"] or 0)))
+                try:
+                    _ct = int(row["create_time"] or 0)
+                    _chat_dir = Path(attach) / __import__("hashlib").md5(chat.encode()).hexdigest()
+                    _ensure_preview_copy(_chat_dir, int(row["local_id"]), _ct, md5)
+                except Exception:  # noqa: BLE001
+                    pass
+                if month and month not in entry["months"]:
+                    entry["months"].append(month)
+                if chat_dir and chat_dir.is_dir():
+                    for root, _dd, fs in os.walk(chat_dir):
+                        for f in fs:
+                            if f.lower().startswith(md5):
+                                try:
+                                    entry["size"] = max(entry["size"], os.path.getsize(os.path.join(root, f)))
+                                except OSError:
+                                    pass
+        con.close()
+    finally:
+        plain.unlink(missing_ok=True)
+        wdb._release_native_core()
+
+    # 补全/过滤：没找到任何文件（或只有缩略图）的图片直接丢掉，避免点开是空白
+    attach_root = Path(attach)
+    if attach_root.is_dir():
+        hash_dirs = [d for d in attach_root.iterdir() if d.is_dir()]
+    else:
+        hash_dirs = []
+    dropped = 0
+    for md5 in list(entries.keys()):
+        entry = entries[md5]
+        if int(entry.get("size") or 0) <= 0:
+            for hd in hash_dirs:
+                for path in hd.rglob(f"{md5}*"):
+                    if path.is_file():
+                        entry["size"] = path.stat().st_size
+                        break
+                if int(entry.get("size") or 0) > 0:
+                    break
+        # 用户要求：宁可有重复/无文件也不漏，图片消息一律保留
+        pass
+    if dropped:
+        logger.info("[img-lib] 丢弃 %s 张没有本地文件的图", dropped)
+
+    try:
+        # 注意：resource 目录同时是「聊天预览接口」的解密缓存，里面会有大量
+        # 与当前聊天记录无关的图片，所以默认不并入图片库；需要时用导入接口显式加。
+        if os.environ.get("WECHAT_TOOL_MERGE_RESOURCE_IMAGES") == "1":
+            _merge_resource_images(entries, account)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("[img-lib] 合并解密资源失败：%s", exc)
+
+    meta = load_meta()
+    for md5, entry in entries.items():
+        info = meta.get(md5) or {}
+        entry["name"] = info.get("name", "")
+        entry["groups"] = _split_values(info.get("groups") or info.get("group"))
+        entry["tags"] = _split_values(info.get("tags"))
+        entry["note"] = info.get("note", "")
+    data = {
+        "account": name,
+        "built_at": int(time.time()),
+        "images": sorted(entries.values(), key=lambda e: (-int(e.get("size") or 0), e["md5"])),
+    }
+    path = image_index_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+    logger.info("[img-lib] 索引完成：%s 张", len(entries))
+    return data
+
+
+def _load_image_keys(account: Optional[str]) -> tuple[str, int]:
+    """读账号的图片密钥（aes 16 ASCII 字符 / xor）。"""
+    import json as _json
+
+    try:
+        name, _db, _key = wdb._account_db(account)
+        data = _json.loads((get_output_dir() / "account_keys.json").read_text(encoding="utf-8"))
+        entry = data.get(name) or {}
+        aes = str(entry.get("image_aes_key") or "")
+        xor_raw = entry.get("image_xor_key")
+        try:
+            xor = int(str(xor_raw), 16) if str(xor_raw).lower().startswith("0x") else int(xor_raw or 0)
+        except (TypeError, ValueError):
+            xor = 0
+        return aes, xor
+    except Exception:  # noqa: BLE001
+        return "", 0
+
+
+RESOURCE_INDEXED = "_resource_indexed_v1"
+
+def _merge_resource_images(entries: dict[str, dict[str, Any]], account: Optional[str]) -> int:
+    """把「一键解密」产出的明文图片也纳入图片库。
+
+    它们没有对应的消息行，但都是 decrypt 出来的真实图片：
+    用账号密钥重新打包成 .dat（与导入一致），就能用于生成/换图。
+    """
+    import hashlib
+
+    try:
+        name, _db, _key = wdb._account_db(account)
+    except Exception:  # noqa: BLE001
+        return 0
+    res_dir = get_output_dir() / "databases" / name / "resource"
+    if not res_dir.is_dir():
+        return 0
+    aes_key, xor_key = _load_image_keys(account)
+    if len(aes_key) != 16:
+        logger.warning("[img-lib] 没有图片密钥，跳过解密资源目录")
+        return 0
+    out_dir = imported_dir()
+    added = 0
+    for path in res_dir.rglob("*"):
+        if not path.is_file() or path.suffix.lower() not in {".jpg", ".jpeg", ".png", ".gif", ".webp"}:
+            continue
+        md5 = path.stem.lower()
+        if len(md5) != 32 or md5 in entries:
+            continue
+        try:
+            raw = path.read_bytes()
+        except OSError:
+            continue
+        if len(raw) < 512:
+            continue
+        dat_path = out_dir / f"{md5}.dat"
+        if not dat_path.is_file():
+            try:
+                dat_path.write_bytes(_encrypt_dat(raw, aes_key, xor_key))
+            except Exception:  # noqa: BLE001
+                continue
+        aeskey = hashlib.md5((md5 + "aeskey").encode()).hexdigest()
+        payload = ('<?xml version="1.0"?>\n<msg><img length="%d" hdlength="0" md5="%s" '
+                   'cdnbigimgurl="" cdnmidimgurl="" cdnthumburl="" cdnthumblength="0" '
+                   'aeskey="%s" encryver="1" filekey=""/></msg>'
+                   % (dat_path.stat().st_size, md5, aeskey))
+        entries[md5] = {
+            "md5": md5,
+            "aeskey": aeskey,
+            "payload": payload,
+            "chats": [],
+            "samples": [],
+            "months": [],
+            "size": dat_path.stat().st_size,
+            "name": "",
+            "groups": [],
+            "tags": [],
+            "note": "",
+            "imported": True,
+            "source_path": str(path),
+        }
+        added += 1
+    if added:
+        logger.info("[img-lib] 解密资源目录补入 %s 张", added)
+    return added
+
+
+def load_index() -> dict[str, Any]:
+    path = image_index_path()
+    if not path.is_file():
+        return {"images": [], "built_at": 0}
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001
+        return {"images": [], "built_at": 0}
+
+
+def meta_path() -> Path:
+    return get_output_dir() / "image_meta.json"
+
+
+def load_meta() -> dict[str, dict[str, str]]:
+    path = meta_path()
+    if not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def save_meta(data: dict[str, dict[str, str]]) -> None:
+    path = meta_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+
+
+def _split_values(value: Any) -> list[str]:
+    """把 "a,b、c" 这类输入拆成去重列表（也接受已经是列表的）。"""
+    if isinstance(value, (list, tuple, set)):
+        raw = [str(v) for v in value]
+    else:
+        raw = re.split(r"[,，、;；|]+", str(value or ""))
+    out: list[str] = []
+    for item in raw:
+        item = item.strip()
+        if item and item not in out:
+            out.append(item)
+    return out
+
+
+def set_meta(
+    md5: str,
+    *,
+    name: str = "",
+    group: str = "",
+    note: str = "",
+    groups: Any = None,
+    tags: Any = None,
+    favorite: Any = None,
+) -> dict[str, Any]:
+    """保存图片元数据：备注名 / 同图分组（可多个）/ 标签（可多个）/ 说明。"""
+    md5 = str(md5 or "").strip().lower()
+    if len(md5) != 32:
+        raise ValueError("md5 不合法")
+    data = load_meta()
+    old = data.get(md5) or {}
+    next_groups = _split_values(groups) if groups is not None else _split_values(old.get("groups") or group)
+    next_tags = _split_values(tags) if tags is not None else _split_values(old.get("tags"))
+    fav = old.get("favorite", False) if favorite is None else bool(favorite)
+    entry = {
+        "name": str(name or old.get("name") or ""),
+        "note": str(note or old.get("note") or ""),
+        "groups": next_groups,
+        "tags": next_tags,
+        "favorite": fav,
+        "updated_at": int(time.time()),
+    }
+    data[md5] = entry
+    save_meta(data)
+    return entry
+
+
+def list_images(
+    account: Optional[str] = None,
+    keyword: str = "",
+    limit: int = 300,
+    tags: Any = None,
+    tag_mode: str = "any",
+    group: str = "",
+    favorite_only: bool = False,
+) -> list[dict[str, Any]]:
+    data = load_index()
+    if not data.get("images"):
+        data = build_index(account)
+    images = data.get("images") or []
+    # 读列表时合并最新的备注/分组/标签（保存后无需重建索引也能立即生效）
+    meta = load_meta()
+    for it in images:
+        info = meta.get(str(it.get("md5"))) or {}
+        it["name"] = info.get("name", it.get("name", ""))
+        it["note"] = info.get("note", it.get("note", ""))
+        it["groups"] = _split_values(info.get("groups") or info.get("group") or it.get("groups"))
+        it["tags"] = _split_values(info.get("tags") or it.get("tags"))
+        it["favorite"] = bool(info.get("favorite", it.get("favorite", False)))
+        it["sendable"] = _has_real_file(it)
+    kw = str(keyword or "").strip().lower()
+    if kw:
+        images = [
+            it for it in images
+            if kw in str(it.get("md5", "")).lower()
+            or kw in str(it.get("name", "")).lower()
+            or kw in str(it.get("note", "")).lower()
+            or kw in ",".join(it.get("tags") or []).lower()
+            or kw in ",".join(it.get("groups") or []).lower()
+        ]
+    want = _split_values(tags)
+    if want:
+        want_set = {w.lower() for w in want}
+
+        def _match(it: dict[str, Any]) -> bool:
+            have = {str(x).lower() for x in (it.get("tags") or [])}
+            return want_set <= have if str(tag_mode).lower() == "all" else bool(want_set & have)
+
+        images = [it for it in images if _match(it)]
+    g = str(group or "").strip().lower()
+    if g:
+        images = [it for it in images if g in {str(x).lower() for x in (it.get("groups") or [])}]
+    if favorite_only:
+        images = [it for it in images if it.get("favorite")]
+    return images[: max(1, int(limit))]
+
+
+def all_tags(account: Optional[str] = None) -> list[str]:
+    images = list_images(account, limit=10000)
+    counter: dict[str, int] = {}
+    for it in images:
+        for tag in it.get("tags") or []:
+            counter[tag] = counter.get(tag, 0) + 1
+    return [t for t, _n in sorted(counter.items(), key=lambda kv: (-kv[1], kv[0]))]
+
+
+def all_groups(account: Optional[str] = None) -> list[str]:
+    images = list_images(account, limit=10000)
+    counter: dict[str, int] = {}
+    for it in images:
+        for g in it.get("groups") or []:
+            counter[g] = counter.get(g, 0) + 1
+    return [g for g, _n in sorted(counter.items(), key=lambda kv: (-kv[1], kv[0]))]
+
+
+def get_image(md5: str) -> Optional[dict[str, Any]]:
+    md5 = str(md5 or "").strip().lower()
+    data = load_index()
+    for item in data.get("images") or []:
+        if str(item.get("md5")) == md5:
+            return item
+    return None
+
+
+def imported_dir() -> Path:
+    path = get_output_dir() / "images_imported"
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def _encrypt_dat(plain: bytes, aes_key: str, xor_key: int) -> bytes:
+    """把普通图片打包成微信 V2 格式 .dat（与 wxedit 的 encrypt_dat 一致）。"""
+    import struct
+
+    from Crypto.Cipher import AES
+    from Crypto.Util import Padding
+
+    if len(plain) <= 1024:
+        aes_size = max(16, len(plain) - (len(plain) % 16))
+    else:
+        aes_size = 1024
+    rest = plain[aes_size:]
+    key = str(aes_key).encode("ascii", "ignore")[:16]
+    cipher = AES.new(key, AES.MODE_ECB)
+    enc_aes = cipher.encrypt(Padding.pad(plain[:aes_size], 16))
+    enc_xor = bytes(b ^ int(xor_key) for b in rest)
+    return bytes.fromhex("070856320807") + struct.pack("<LL", aes_size, len(rest)) + b"\x01" + enc_aes + enc_xor
+
+
+def import_folder(folder: str, account: Optional[str] = None, limit: int = 200) -> dict[str, Any]:
+    """把一个本地图片文件夹导入成图片库素材（加密成 .dat，带 aeskey 载荷）。"""
+    import hashlib
+
+    src = Path(str(folder or "").strip())
+    if not src.is_dir():
+        raise ValueError(f"文件夹不存在：{folder}")
+    name, _db, _key = wdb._account_db(account)
+    keys = {}
+    try:
+        import json as _json
+
+        keys = _json.loads((get_output_dir() / "account_keys.json").read_text(encoding="utf-8")).get(name) or {}
+    except Exception:  # noqa: BLE001
+        keys = {}
+    aes_key = str(keys.get("image_aes_key") or "")
+    xor_raw = keys.get("image_xor_key")
+    try:
+        xor_key = int(str(xor_raw), 16) if str(xor_raw).lower().startswith("0x") else int(xor_raw or 0)
+    except (TypeError, ValueError):
+        xor_key = 0
+    if len(aes_key) != 16:
+        raise ValueError("没有可用的图片密钥（image_aes_key）")
+
+    out_dir = imported_dir()
+    entries: list[dict[str, Any]] = []
+    for path in sorted(src.rglob("*")):
+        if len(entries) >= max(1, int(limit)):
+            break
+        if not path.is_file() or path.suffix.lower() not in {".jpg", ".jpeg", ".png", ".gif", ".webp"}:
+            continue
+        try:
+            raw = path.read_bytes()
+        except OSError:
+            continue
+        if len(raw) < 512:
+            continue
+        md5 = hashlib.md5(raw).hexdigest()
+        dat = _encrypt_dat(raw, aes_key, xor_key)
+        (out_dir / f"{md5}.dat").write_bytes(dat)
+        aeskey = hashlib.md5((md5 + "aeskey").encode()).hexdigest()  # 32 hex，占位用（本地解密走账号密钥）
+        payload = ('<?xml version="1.0"?>\n<msg><img length="%d" hdlength="0" md5="%s" '
+                   'cdnbigimgurl="" cdnmidimgurl="" cdnthumburl="" cdnthumblength="0" '
+                   'aeskey="%s" encryver="1" filekey=""/></msg>' % (len(dat), md5, aeskey))
+        entries.append({
+            "md5": md5,
+            "aeskey": aeskey,
+            "payload": payload,
+            "chats": [],
+            "samples": [],
+            "months": [],
+            "size": len(dat),
+            "name": path.stem,
+            "groups": [],
+            "tags": [],
+            "note": "",
+            "imported": True,
+            "source_path": str(path),
+        })
+
+    if not entries:
+        return {"imported": 0, "count": len(load_index().get("images") or [])}
+
+    data = load_index()
+    images = data.get("images") or []
+    existing = {str(it.get("md5")): it for it in images}
+    for entry in entries:
+        existing[entry["md5"]] = entry
+    data["images"] = sorted(existing.values(), key=lambda e: (-int(e.get("size") or 0), e["md5"]))
+    data["account"] = name
+    data["built_at"] = int(time.time())
+    image_index_path().write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+    logger.info("[img-lib] 从 %s 导入 %s 张", folder, len(entries))
+    return {"imported": len(entries), "count": len(data["images"])}
+
+
+
+def _has_real_file(item: dict[str, Any]) -> bool:
+    """可发送 = 有真实会话来源，且该会话 attach 目录里确实存在 md5 文件。"""
+    import hashlib as _hl
+
+    md5 = str(item.get("md5") or "").lower()
+    if len(md5) != 32:
+        return False
+    samples = item.get("samples") or []
+    if not samples:
+        return False
+    try:
+        name, db_path, _key = wdb._account_db(None)
+        attach = Path(db_path).parent.parent.parent / "msg" / "attach"
+    except Exception:  # noqa: BLE001
+        return False
+    chatted = {str(s.get("chat") or "") for s in samples if s.get("chat")}
+    for chat in chatted:
+        chat_dir = attach / _hl.md5(chat.encode()).hexdigest()
+        if not chat_dir.is_dir():
+            continue
+        for path in chat_dir.rglob(f"{md5}*"):
+            if path.is_file() and not path.stem.lower().endswith("_t"):
+                return True
+    return False
+
+
+def prune_missing(account: Optional[str] = None) -> dict[str, Any]:
+    """清理没有可用文件的图片条目（文件已被删除的占位记录）。"""
+    data = load_index()
+    images = data.get("images") or []
+    if not images:
+        return {"kept": 0, "removed": 0}
+    try:
+        name, _db, _key = wdb._account_db(account)
+    except Exception:  # noqa: BLE001
+        name = str(data.get("account") or "")
+    attach = get_output_dir() / "databases"
+    _ = attach
+    account_root = Path(r"D:\xwechat_files")
+    # 收集所有会话目录里的文件名（只要文件名以 md5 开头即算存在）
+    candidates: set[str] = set()
+    try:
+        from . import wechat_db_write as _wdb
+
+        _n, db_path, _k = _wdb._account_db(account)
+        acc_dir = Path(db_path).parent.parent.parent
+        attach_dir = acc_dir / "msg" / "attach"
+        if attach_dir.is_dir():
+            for path in attach_dir.rglob("*"):
+                if path.is_file():
+                    candidates.add(path.name.split(".")[0].lower())
+    except Exception:  # noqa: BLE001
+        pass
+    imported = imported_dir()
+    if imported.is_dir():
+        candidates.update(p.stem.lower() for p in imported.glob("*.dat"))
+    kept: list[dict[str, Any]] = []
+    removed = 0
+    for it in images:
+        md5 = str(it.get("md5") or "").lower()
+        if md5 in candidates or (imported / f"{md5}.dat").is_file():
+            kept.append(it)
+        else:
+            removed += 1
+    if removed:
+        data["images"] = kept
+        data["built_at"] = int(time.time())
+        image_index_path().write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+    logger.info("[img-lib] 清理无文件条目 %s 张，保留 %s 张", removed, len(kept))
+    return {"kept": len(kept), "removed": removed}

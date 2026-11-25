@@ -1,0 +1,15 @@
+
+> wechat-data-analysis-desktop@2.10.1 dev
+> node scripts/dev.cjs
+
+[dev] Error: 当前 WCDA 固定的 Windows 源码运行时已过期，请先拉取最新代码后再启动。
+    at assertActivePin (D:\WeChatDataAnalysis-main\desktop\src\windows-source-native-core-bootstrap.cjs:140:11)
+    at ensureWindowsSourceNativeCore (D:\WeChatDataAnalysis-main\desktop\src\windows-source-native-core-bootstrap.cjs:538:3)
+    at ensureSourceNativeCore (D:\WeChatDataAnalysis-main\desktop\src\source-native-core-bootstrap.cjs:548:12)
+    at main (D:\WeChatDataAnalysis-main\desktop\scripts\dev.cjs:121:28)
+    at Object.<anonymous> (D:\WeChatDataAnalysis-main\desktop\scripts\dev.cjs:200:1)
+    at Module._compile (node:internal/modules/cjs/loader:1929:14)
+    at Object..js (node:internal/modules/cjs/loader:2060:10)
+    at Module.load (node:internal/modules/cjs/loader:1651:32)
+    at Module._load (node:internal/modules/cjs/loader:1443:12)
+    at wrapModuleLoad (node:internal/modules/cjs/loader:261:19)
