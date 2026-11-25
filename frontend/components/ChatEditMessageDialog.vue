@@ -109,7 +109,21 @@
               </li>
             </ul>
             <div v-if="result.ok" class="mt-2 text-[11px] leading-5 text-gray-700">
-              备份在 <code class="break-all rounded bg-white/70 px-1">{{ result.backup_dir }}</code>。请退出并重新启动微信，消息即变成新内容。
+              备份在 <code class="break-all rounded bg-white/70 px-1">{{ result.backup_dir }}</code>。
+              <template v-if="(result.auto_steps || []).length">
+                <br />
+                <template v-for="step in result.auto_steps || []" :key="step.step">
+                  <span v-if="step.step === 'close_wechat'">
+                    微信：{{ step.was_running ? `已退出（${step.method === 'graceful' ? '正常退出' : '强制结束'}）` : '本来就没开' }}
+                  </span>
+                  <span v-else-if="step.step === 'launch_wechat'">
+                    {{ step.skipped ? '（无需重启微信）' : (step.ok ? '已自动重新打开微信' : `微信未重启：${step.reason || '请手动打开'}`) }}
+                  </span>
+                </template>
+              </template>
+              <template v-else>
+                请退出并重新启动微信，消息即变成新内容。
+              </template>
             </div>
             <div v-if="!result.ok && result.error" class="mt-2 text-[11px] leading-5 text-red-700">{{ result.error }}</div>
           </div>
@@ -141,7 +155,7 @@
               :title="submitBlockedReason"
               @click="submit"
             >
-              {{ busy ? '写入中…' : '写入微信' }}
+              {{ busy ? '写入中…' : '一键写入（自动退微信）' }}
             </button>
           </div>
         </footer>
@@ -235,7 +249,9 @@ const submitBlockedReason = computed(() => {
   if (timeOnly.value && isCall.value && parseDuration(callDurationText.value) === -1) {
     return '通话时长格式应为 mm:ss 或秒数'
   }
-  if (!preflightOk.value) return preflight.value?.reason || '先完成预检（需要先完全退出微信）'
+  // 一键写入会自己关微信再重开，所以「微信在运行」不再阻塞提交
+  if (preflight.value && preflight.value.wechat_running) return ''
+  if (!preflightOk.value) return preflight.value?.reason || '先完成预检'
   return ''
 })
 const canSubmit = computed(() => !busy.value && !submitBlockedReason.value)
@@ -300,9 +316,10 @@ const submit = async () => {
     const createTime = changeTime.value
       ? fromLocalInput(timeValue.value)
       : Number(message.createTime || 0) || undefined
-    const response = await api.editApply({
+    const response = await api.editAutoApply({
       account: chatAccounts.selectedAccount,
       confirm: true,
+      restart_wechat: true,
       edits: [
         {
           table: targetInfo.value.table,

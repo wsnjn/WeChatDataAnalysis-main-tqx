@@ -31,6 +31,7 @@ import re
 import shutil
 import sqlite3
 import struct
+import subprocess
 import time
 from datetime import datetime
 from pathlib import Path
@@ -573,6 +574,134 @@ def _probe_unlocked(db_folder: str | Path, db_name: str = "message_0.db", attemp
         "②微信自身没退干净。请关掉多余实例后重试。"
     )
 
+
+
+def wechat_exe_path() -> str:
+    """正在运行的微信 exe 路径（写库前后自动重启用）。"""
+    try:
+        import psutil  # type: ignore
+
+        for proc in psutil.process_iter(["pid", "name", "exe"]):
+            name = str(proc.info.get("name") or "").lower()
+            if name in {"weixin.exe", "wechat.exe"}:
+                exe = str(proc.info.get("exe") or "").strip()
+                if exe:
+                    return exe
+    except Exception:  # noqa: BLE001
+        pass
+    return ""
+
+
+def wechat_state() -> dict[str, Any]:
+    """当前微信状态：是否在跑、exe 路径、进程数。"""
+    pids = _wechat_pids()
+    return {"running": bool(pids), "pids": pids, "exe": wechat_exe_path() if pids else ""}
+
+
+def close_wechat(graceful_timeout: float = 3.0, force_timeout: float = 15.0) -> dict[str, Any]:
+    """把微信关掉：先礼貌关闭（不带 /F 会发 WM_CLOSE），超时再强杀。
+
+    为什么要礼貌优先：强杀可能丢掉还没落盘的消息。写库要求微信完全退出，
+    但退出方式越温和越好。
+    """
+    state = wechat_state()
+    if not state["running"]:
+        return {"was_running": False, "closed": True, "method": "none", "exe": ""}
+
+    exe = state["exe"]
+    pids = list(state["pids"])
+    logger.info("[write] 关闭微信（%s 个进程，exe=%s）", len(pids), exe or "?")
+    for pid in pids:
+        try:
+            subprocess.run(["taskkill", "/PID", str(pid)], capture_output=True)
+        except Exception:  # noqa: BLE001
+            pass
+
+    deadline = time.time() + graceful_timeout
+    while time.time() < deadline:
+        if not _wechat_pids():
+            return {"was_running": True, "closed": True, "method": "graceful", "exe": exe}
+        time.sleep(0.5)
+
+    logger.info("[write] 礼貌关闭超时，强杀微信")
+    for pid in _wechat_pids():
+        _kill_pid(pid)
+    deadline = time.time() + force_timeout
+    while time.time() < deadline:
+        if not _wechat_pids():
+            return {"was_running": True, "closed": True, "method": "force", "exe": exe}
+        time.sleep(0.5)
+    raise EditBlocked("微信未能自动退出，请手动完全退出微信后再试。")
+
+
+def _kill_pid(pid: int) -> bool:
+    """结束一个进程：优先 psutil，失败再退回 taskkill。
+
+    实测 taskkill 有时静默失败（进程还在、pids 不变），而 psutil.TerminateProcess
+    能结束——所以顺序反过来。
+    """
+    try:
+        import psutil  # type: ignore
+
+        proc = psutil.Process(int(pid))
+        proc.kill()
+        return True
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        subprocess.run(["taskkill", "/F", "/PID", str(pid)], capture_output=True)
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def launch_wechat(exe: str, wait_seconds: float = 8.0) -> dict[str, Any]:
+    """重新拉起微信（写库完成后用）。"""
+    path = str(exe or "").strip()
+    if not path or not Path(path).is_file():
+        return {"ok": False, "reason": "找不到微信启动路径"}
+    try:
+        subprocess.Popen([path], close_fds=True)
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "reason": str(exc)[:200]}
+    deadline = time.time() + max(0.0, float(wait_seconds))
+    while time.time() < deadline:
+        if _wechat_pids():
+            logger.info("[write] 微信已重新启动")
+            return {"ok": True, "exe": path}
+        time.sleep(0.5)
+    return {"ok": False, "reason": "已执行启动命令，但没检测到微信进程"}
+
+
+def run_with_wechat_closed(fn, *args, restart: bool = True, **kwargs) -> dict[str, Any]:
+    """一键写库：自动关微信 → 执行写操作 → 自动把微信拉起来。
+
+    这是为了干掉「手动退微信 → 写 → 手动重开」这套最烦的流程。
+    注意：关微信用先温和后强杀（见 close_wechat），不是一上来就强杀。
+    """
+    state = close_wechat()
+    steps: list[dict[str, Any]] = [{"step": "close_wechat", **state}]
+    result: Any = None
+    error = ""
+    try:
+        result = fn(*args, **kwargs)
+    except Exception as exc:  # noqa: BLE001
+        error = str(exc)
+    finally:
+        if restart and state.get("was_running") and state.get("exe"):
+            launch = launch_wechat(str(state["exe"]))
+        elif restart and state.get("was_running"):
+            launch = {"ok": False, "reason": "没拿到微信 exe 路径，请手动打开"}
+        else:
+            launch = {"ok": True, "skipped": True}
+        steps.append({"step": "launch_wechat", **launch})
+
+    if error:
+        hint = "微信已自动重启" if steps[-1].get("ok") and not steps[-1].get("skipped") else "微信需要手动打开"
+        raise EditBlocked(f"写入失败：{error}（{hint}）")
+    if isinstance(result, dict):
+        result["auto_steps"] = steps
+    return result
 
 
 def _ensure_wechat_closed(timeout: int = 20) -> None:

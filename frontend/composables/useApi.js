@@ -551,6 +551,19 @@ export const useApi = () => {
     })
   }
 
+  // 一键写库：后端自动关微信 → 写库 → 自动把微信拉起来
+  const editAutoApply = async (data = {}) => {
+    return await request('/chat/edit/auto_apply', {
+      method: 'POST',
+      body: {
+        account: data.account || null,
+        confirm: !!data.confirm,
+        restart_wechat: data.restart_wechat !== false,
+        edits: Array.isArray(data.edits) ? data.edits : []
+      }
+    })
+  }
+
   const editBackups = async (params = {}) => {
     const query = new URLSearchParams()
     if (params && params.account) query.set('account', params.account)
@@ -1466,6 +1479,7 @@ export const useApi = () => {
     saveMediaKeys,
     editPreflight,
     editApply,
+    editAutoApply,
     editBackups,
     editRollback,
     sendChatMessage,

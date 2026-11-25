@@ -479,9 +479,10 @@ export default defineComponent({
       pendingEditError.value = ''
       const count = pendingEditCount.value
       try {
-        const response = await api.editApply({
+        const response = await api.editAutoApply({
           account,
           confirm: true,
+          restart_wechat: true,
           edits: pendingEditsForAccount.value.map((item) => ({
             table: item.table,
             local_id: item.localId,

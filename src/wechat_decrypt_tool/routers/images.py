@@ -51,6 +51,7 @@ class ReplaceImageRequest(BaseModel):
     local_id: int = Field(..., description="要替换的图片消息 local_id")
     md5: str = Field(..., description="换成图片库里的哪个 md5")
     create_time: Optional[int] = Field(None, description="顺便改时间（秒级时间戳）")
+    auto_close: bool = Field(True, description="自动退出微信并在写完后重新启动")
     confirm: bool = Field(False, description="必须为 true")
 
 
@@ -602,7 +603,13 @@ async def images_replace(payload: ReplaceImageRequest):
     if not payload.confirm:
         raise HTTPException(status_code=400, detail={"code": "need_confirm", "message": "需要 confirm=true"})
     try:
-        result = await asyncio.to_thread(_replace_image_sync, payload)
+        if payload.auto_close:
+            # 一键换图：自动关微信 → 换图 → 自动把微信拉起来
+            result = await asyncio.to_thread(
+                wdb.run_with_wechat_closed, _replace_image_sync, payload, restart=True
+            )
+        else:
+            result = await asyncio.to_thread(_replace_image_sync, payload)
     except wdb.EditBlocked as exc:
         raise HTTPException(status_code=409, detail={"code": "blocked", "message": str(exc)}) from exc
     except Exception as exc:  # noqa: BLE001

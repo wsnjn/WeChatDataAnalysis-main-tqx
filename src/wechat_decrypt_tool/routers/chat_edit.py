@@ -44,6 +44,37 @@ class ApplyRequest(BaseModel):
     confirm: bool = Field(False, description="必须为 true，表示用户已确认退微信并允许写回")
 
 
+class AutoApplyRequest(ApplyRequest):
+    restart_wechat: bool = Field(
+        True,
+        description="写完后自动把微信重新启动（写之前会自动关掉微信）",
+    )
+
+
+@router.post(
+    "/api/chat/edit/auto_apply",
+    summary="一键写库：自动退出微信 → 写回 → 自动重新启动微信",
+)
+async def edit_auto_apply(payload: AutoApplyRequest):
+    if not payload.confirm:
+        raise HTTPException(status_code=400, detail={"code": "need_confirm", "message": "需要 confirm=true"})
+    try:
+        return await asyncio.to_thread(
+            wdb.run_with_wechat_closed,
+            wdb.apply_edits,
+            payload.account,
+            [item.model_dump() for item in payload.edits],
+            restart=payload.restart_wechat,
+            confirm=True,
+            allow_wechat_running=True,
+        )
+    except wdb.EditBlocked as exc:
+        raise _blocked(exc) from exc
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("[edit] 一键写库失败")
+        raise HTTPException(status_code=500, detail={"code": "auto_apply_failed", "message": str(exc)}) from exc
+
+
 class RollbackRequest(BaseModel):
     account: Optional[str] = None
 
