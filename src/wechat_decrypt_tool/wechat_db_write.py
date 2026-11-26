@@ -3179,7 +3179,7 @@ def register_media_resource(
                     con.execute(
                         "insert into MessageResourceDetail(message_id, type, size, create_time, access_time, status, data_index, packed_info) "
                         "values (?,?,?,?,0,?, '0',?)",
-                        (message_id, int(dtype), size, int(create_time), 1 if size > 0 else 2, b""),
+                        (message_id, int(dtype), size, int(create_time), 1 if size > 0 else 0, b""),
                     )
                 con.commit()
                 detail_count = len(types)
