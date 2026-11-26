@@ -602,6 +602,13 @@ export const useApi = () => {
     })
   }
 
+  const normalizeSimDraft = async (draftId, data = {}) => {
+    return await request(`/sim/drafts/${encodeURIComponent(draftId)}/normalize`, {
+      method: 'POST',
+      body: { scope: data.scope || 'all', dry_run: !!data.dry_run }
+    })
+  }
+
   const importSimDraft = async (draftId, data = {}) => {
     return await request(`/sim/drafts/${encodeURIComponent(draftId)}/import`, {
       method: 'POST',
@@ -1538,6 +1545,7 @@ export const useApi = () => {
     saveSimDraft,
     deleteSimDraft,
     parseSimDraft,
+    normalizeSimDraft,
     importSimDraft,
     editBackups,
     editRollback,

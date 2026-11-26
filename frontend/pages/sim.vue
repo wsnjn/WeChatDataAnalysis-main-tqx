@@ -153,6 +153,29 @@ const saveDraft = async () => {
   }
 }
 
+const normalizeTexts = async (scope: 'all' | 'garbled' = 'all') => {
+  if (!activeId.value) return
+  busy.value = scope === 'garbled' ? '修乱码中' : '修正错别字/繁体中'
+  try {
+    const preview = await api.normalizeSimDraft(activeId.value, { scope, dry_run: true })
+    const count = preview?.changed ?? 0
+    if (!count) {
+      message.value = '没有需要修的内容'
+      return
+    }
+    const samples = (preview?.samples || []).slice(0, 3)
+      .map((s: any) => `· ${s.before} → ${s.after}`).join('\n')
+    if (!window.confirm(`会修改 ${count} 条消息：\n\n${samples}\n\n确定应用？`)) return
+    const res = await api.normalizeSimDraft(activeId.value, { scope, dry_run: false })
+    if (res?.draft) draft.value = res.draft
+    message.value = `已修正 ${res?.changed ?? 0} 条`
+  } catch (e: any) {
+    error.value = e?.message || '修正失败'
+  } finally {
+    busy.value = ''
+  }
+}
+
 const editContent = (index: number) => {
   const msg = draft.value?.messages?.[index]
   if (!msg) return
@@ -291,6 +314,12 @@ onMounted(async () => {
           <input v-if="draft" v-model="draft.title" class="sim-input sim-input--inline" placeholder="草稿标题" />
           <input v-if="draft" v-model="draft.peer_name" class="sim-input sim-input--inline" placeholder="对方名字（占位）" />
           <button class="sim-btn" :disabled="!draft || !!busy" @click="saveDraft">保存</button>
+          <button class="sim-btn" :disabled="!draft || !!busy" title="繁体转简体 + 常见 OCR 错字 + 标点空格整理" @click="normalizeTexts('all')">
+            修错字/繁体
+          </button>
+          <button class="sim-btn" :disabled="!draft || !!busy" title="只处理疑似 OCR 乱码的行" @click="normalizeTexts('garbled')">
+            只修乱码
+          </button>
         </div>
 
         <div v-if="!draft" class="sim-empty">左侧新建一个草稿，或点选已有草稿</div>

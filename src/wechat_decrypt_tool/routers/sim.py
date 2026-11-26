@@ -9,7 +9,7 @@ from typing import Any, Optional
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
-from .. import ai_agent, sim_chat, wechat_db_write as wdb
+from .. import ai_agent, sim_chat, sim_text_fix as text_fix, wechat_db_write as wdb
 from ..path_fix import PathFixRoute
 
 logger = logging.getLogger(__name__)
@@ -31,6 +31,11 @@ class DraftSavePayload(BaseModel):
 class DraftParsePayload(BaseModel):
     text: str
     replace: bool = Field(True, description="true=覆盖现有消息，false=追加")
+
+
+class DraftNormalizePayload(BaseModel):
+    scope: str = Field("all", description="all=全部消息；garbled=只修疑似 OCR 乱码的行")
+    dry_run: bool = Field(False, description="true=只返回会改哪些，不落盘")
 
 
 class DraftImportPayload(BaseModel):
@@ -103,6 +108,41 @@ async def sim_parse_draft(draft_id: str, payload: DraftParsePayload):
         "parsed": len(parsed["messages"]),
         "peer_names": parsed.get("peer_names") or [],
         "draft": saved,
+    }
+
+
+@router.post("/api/sim/drafts/{draft_id}/normalize", summary="统一修错别字与繁体字（规则）")
+async def sim_normalize_draft(draft_id: str, payload: DraftNormalizePayload):
+    try:
+        draft = await asyncio.to_thread(sim_chat.load_draft, draft_id)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail={"code": "not_found", "message": str(exc)}) from exc
+
+    only_garbled = str(payload.scope or "").strip().lower() == "garbled"
+    changed: list[dict[str, Any]] = []
+    for msg in draft.get("messages") or []:
+        if str(msg.get("type") or "text") != "text":
+            continue
+        raw = str(msg.get("content") or "")
+        if not raw:
+            continue
+        if only_garbled and not text_fix.looks_garbled(raw):
+            continue
+        fixed = text_fix.normalize_text(raw)
+        if fixed and fixed != raw:
+            changed.append({"id": msg.get("id"), "before": raw, "after": fixed})
+            if not payload.dry_run:
+                msg["content"] = fixed
+
+    if changed and not payload.dry_run:
+        draft = await asyncio.to_thread(sim_chat.save_draft, draft)
+
+    return {
+        "status": "success",
+        "changed": len(changed),
+        "dry_run": bool(payload.dry_run),
+        "samples": changed[:20],
+        "draft": draft if not payload.dry_run else None,
     }
 
 
