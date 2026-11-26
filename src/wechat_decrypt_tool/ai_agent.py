@@ -493,6 +493,7 @@ def execute_plan(
         if picked_now:
             used_sources.add((str(picked_now.get("table")), int(picked_now.get("local_id") or 0)))
 
+    image_local_ids: list[int] = []
     index = 0
     for raw_run in _split_runs(normalized):
         run = [entry for entry in raw_run if id(entry) not in skip_ids]
@@ -532,6 +533,9 @@ def execute_plan(
                     written += 1
                     results.append({"batch": index, "ok": True, "type": item["type"],
                                     "local_id": out.get("local_id"), "source_local_id": source["local_id"]})
+                    # 图片先记 local_id，循环结束后一次性登记 hardlink（单条写会互相覆盖）
+                    if item["type"] == "image" and out.get("local_id"):
+                        image_local_ids.append(int(out["local_id"]))
                     # 通话的时长要按草稿里写的来（克隆只复制了源消息的时长）
                     if item["type"] == "call":
                         seconds = _duration_seconds(item.get("content") or "")
@@ -556,6 +560,14 @@ def execute_plan(
         except Exception as exc:  # noqa: BLE001
             results.append({"batch": index, "ok": False, "error": str(exc)[:300]})
             break
+
+    # 图片 hardlink 一次性登记：不登记微信就按 md5 找不到文件（App 有、微信空白）
+    if image_local_ids:
+        try:
+            bulk = wdb.register_images_bulk(account, username, image_local_ids)
+            logger.info("[agent] 图片 hardlink 已登记：%s 条", bulk.get("count"))
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[agent] 图片 hardlink 登记失败：%s", exc)
 
     return {
         "ok": written >= len(items) - len(skipped),

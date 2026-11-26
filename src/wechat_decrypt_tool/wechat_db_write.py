@@ -2250,6 +2250,235 @@ def _image_files_by_index(account, chat: str, local_id: int, work_dir: Path) -> 
     return found
 
 
+def register_images_bulk(account, chat: str, local_ids: list[int]) -> dict[str, Any]:
+    """一次事务里登记多条图片的 hardlink。
+
+    逐条调用会互相覆盖（hardlink.db 带 -wal，单条写会丢掉前一条），必须批量。
+    """
+    name, db_path, key_hex = _account_db(account)
+    db_path = Path(db_path)
+    work = backup_root_for(name) / "_work"
+    work.mkdir(parents=True, exist_ok=True)
+    table = _chat_table_for(str(chat))
+    plain = work / "_imgs_idx.db"
+    decrypt_db(db_path, key_hex, plain)
+    con = sqlite3.connect(str(plain))
+    try:
+        entries = []
+        for local_id in local_ids:
+            row = con.execute(
+                f'select create_time, packed_info_data, message_content, WCDB_CT_message_content '
+                f'from "{table}" where local_id=?',
+                (int(local_id),),
+            ).fetchone()
+            if not row:
+                continue
+            ts = int(row[0] or 0)
+            packed = bytes(row[1] or b"")
+            text = _payload_text(row[2], int(row[3] or 0)) or ""
+            m = _MEDIA_MD5_IN_PAYLOAD.search(text)
+            idx = packed.find(b"\x1a")
+            f3 = ""
+            while idx >= 0:
+                pos, shift, length = idx + 1, 0, 0
+                while pos < len(packed):
+                    byte = packed[pos]
+                    length |= (byte & 0x7F) << shift
+                    pos += 1
+                    if not byte & 0x80:
+                        break
+                    shift += 7
+                chunk = packed[pos:pos + length]
+                if chunk.startswith(b'" '):
+                    f3 = chunk[2:].decode("utf-8", "ignore")
+                    break
+                idx = packed.find(b"\x1a", idx + 1)
+            if not m or not f3:
+                continue
+            month = time.strftime("%Y-%m", time.localtime(ts))
+            f = db_path.parent.parent.parent / "msg" / "attach" / hashlib.md5(str(chat).encode()).hexdigest() / month / "Img" / f"{f3}.dat"
+            entries.append((m.group(1).lower(), f3, int(f.stat().st_size) if f.is_file() else 0, ts))
+    finally:
+        con.close()
+        plain.unlink(missing_ok=True)
+    if not entries:
+        return {"ok": False, "reason": "没有可登记的图片", "count": 0}
+
+    hl = db_path.parent.parent / "hardlink" / "hardlink.db"
+    hp = work / "_imgs_hl.db"
+    he = work / "_imgs_hl.enc.db"
+    info = decrypt_db(hl, key_hex, hp)
+    hcon = sqlite3.connect(str(hp))
+    try:
+        def _dir_id(value: str) -> int:
+            r = hcon.execute("select rowid from dir2id where username=?", (value,)).fetchone()
+            if r:
+                return int(r[0])
+            hcon.execute("insert into dir2id(username) values (?)", (value,))
+            return int(hcon.execute("select last_insert_rowid()").fetchone()[0])
+
+        dir1 = _dir_id(hashlib.md5(str(chat).encode()).hexdigest())
+        done = 0
+        for md5, f3, size, ts in entries:
+            dir2 = _dir_id(time.strftime("%Y-%m", time.localtime(ts)))
+            meta = hcon.execute(
+                "select md5_hash, type, extra_buffer from image_hardlink_info_v4 where md5=? limit 1", (md5,)
+            ).fetchone()
+            hcon.execute("delete from image_hardlink_info_v4 where md5=? and dir1=? and dir2=?", (md5, dir1, dir2))
+            hcon.execute(
+                "insert into image_hardlink_info_v4 (md5_hash, md5, type, file_name, file_size, modify_time, "
+                "dir1, dir2, extra_buffer) values (?,?,?,?,?,?,?,?,?)",
+                (meta[0] if meta else 0, md5, meta[1] if meta else 2, f"{f3}.dat", size,
+                 int(time.time()), dir1, dir2, meta[2] if meta else b""),
+            )
+            done += 1
+        hcon.commit()
+    finally:
+        hcon.close()
+    if compact_plain(hp) != "ok":
+        raise RuntimeError("hardlink 整理失败")
+    encrypt_db(hp, key_hex, bytes.fromhex(info["salt"]), he)
+    _release_native_core()
+    _probe_unlocked(hl.parent, hl.name)
+    install_db(he, hl)
+    hp.unlink(missing_ok=True)
+    he.unlink(missing_ok=True)
+    return {"ok": True, "count": done}
+
+def ensure_image_index(account, chat: str, local_id: int) -> dict[str, Any]:
+    """按会话里这条图片消息，把 (md5, field3) 的 hardlink 补登记上。
+
+    克隆/换图之后调用它，微信才能把 <md5> 映射到真实文件。
+    """
+    name, db_path, key_hex = _account_db(account)
+    db_path = Path(db_path)
+    work = backup_root_for(name) / "_work"
+    work.mkdir(parents=True, exist_ok=True)
+    plain = work / "_imgidx.db"
+    table = _chat_table_for(str(chat))
+    try:
+        decrypt_db(db_path, key_hex, plain)
+        con = sqlite3.connect(str(plain))
+        try:
+            row = con.execute(
+                f'select create_time, packed_info_data, message_content, WCDB_CT_message_content '
+                f'from "{table}" where local_id=?',
+                (int(local_id),),
+            ).fetchone()
+        finally:
+            con.close()
+    finally:
+        plain.unlink(missing_ok=True)
+    if not row:
+        raise EditBlocked(f"找不到消息：{table}#{local_id}")
+    ts = int(row[0] or 0)
+    packed = bytes(row[1] or b"")
+    text = _payload_text(row[2], int(row[3] or 0)) or ""
+    m = _MEDIA_MD5_IN_PAYLOAD.search(text)
+    idx = packed.find(b"\x1a")
+    f3 = ""
+    while idx >= 0:
+        pos, shift, length = idx + 1, 0, 0
+        while pos < len(packed):
+            byte = packed[pos]
+            length |= (byte & 0x7F) << shift
+            pos += 1
+            if not byte & 0x80:
+                break
+            shift += 7
+        chunk = packed[pos:pos + length]
+        if chunk.startswith(b'" '):
+            f3 = chunk[2:].decode("utf-8", "ignore")
+            break
+        idx = packed.find(b"\x1a", idx + 1)
+    if not m or not f3:
+        raise EditBlocked("这条消息没有 md5 或 field3，无法登记索引。")
+    month = time.strftime("%Y-%m", time.localtime(ts))
+    main_file = db_path.parent.parent.parent / "msg" / "attach" / hashlib.md5(str(chat).encode()).hexdigest() / month / "Img" / f"{f3}.dat"
+    size = main_file.stat().st_size if main_file.is_file() else 0
+    return register_image_hardlink(account, chat, m.group(1), f3, size=size, ts=ts)
+
+def register_image_hardlink(
+    account,
+    chat: str,
+    md5: str,
+    file_name: str,
+    *,
+    size: int = 0,
+    ts: int = 0,
+) -> dict[str, Any]:
+    """把 (md5, 会话目录, 月份) 在 image_hardlink_info_v4 里登记成唯一一行。
+
+    微信渲染图片时靠这张表把载荷里的 md5 映射到真实 .dat 文件名；
+    克隆/换图之后不登记，微信就找不到文件 —— 表现是 App 里能看到、微信里空白。
+    """
+    md5 = str(md5 or "").lower()
+    file_name = str(file_name or "").strip()
+    if not md5 or not file_name:
+        raise EditBlocked("登记图片索引需要 md5 和文件名。")
+    name, db_path, key_hex = _account_db(account)
+    db_path = Path(db_path)
+    hl = db_path.parent.parent / "hardlink" / "hardlink.db"
+    if not hl.is_file():
+        raise EditBlocked("找不到 hardlink.db。")
+    work = backup_root_for(name) / "_work"
+    work.mkdir(parents=True, exist_ok=True)
+    plain = work / "_hl_upd.db"
+    enc = work / "_hl_upd.enc.db"
+    month = time.strftime("%Y-%m", time.localtime(int(ts or time.time())))
+    chat_hash = hashlib.md5(str(chat).encode()).hexdigest()
+    try:
+        info = decrypt_db(hl, key_hex, plain)
+        con = sqlite3.connect(str(plain))
+        try:
+            def _dir_id(value: str) -> int:
+                row = con.execute("select rowid from dir2id where username=?", (value,)).fetchone()
+                if row is not None:
+                    return int(row[0])
+                con.execute("insert into dir2id(username) values (?)", (value,))
+                return int(con.execute("select last_insert_rowid()").fetchone()[0])
+
+            dir1 = _dir_id(chat_hash)
+            dir2 = _dir_id(month)
+            meta = con.execute(
+                "select md5_hash, type, extra_buffer from image_hardlink_info_v4 where md5=? limit 1", (md5,)
+            ).fetchone()
+            con.execute(
+                "delete from image_hardlink_info_v4 where md5=? and dir1=? and dir2=?", (md5, dir1, dir2)
+            )
+            con.execute(
+                "insert into image_hardlink_info_v4 (md5_hash, md5, type, file_name, file_size, modify_time, "
+                "dir1, dir2, extra_buffer) values (?,?,?,?,?,?,?,?,?)",
+                (
+                    meta[0] if meta else 0,
+                    md5,
+                    meta[1] if meta else 2,
+                    f"{file_name}.dat",
+                    int(size or 0),
+                    int(time.time()),
+                    dir1,
+                    dir2,
+                    meta[2] if meta else b"",
+                ),
+            )
+            con.commit()
+            rows = con.execute(
+                "select count(*) from image_hardlink_info_v4 where md5=? and dir1=? and dir2=?",
+                (md5, dir1, dir2),
+            ).fetchone()[0]
+        finally:
+            con.close()
+        if compact_plain(plain) != "ok":
+            raise RuntimeError("hardlink 整理失败")
+        encrypt_db(plain, key_hex, bytes.fromhex(info["salt"]), enc)
+        _release_native_core()
+        _probe_unlocked(hl.parent, hl.name)
+        install_db(enc, hl)
+        return {"ok": True, "md5": md5, "file_name": file_name, "rows": rows, "dir1": dir1, "dir2": dir2}
+    finally:
+        plain.unlink(missing_ok=True)
+        enc.unlink(missing_ok=True)
+
 def clone_image_message(
     account,
     src_chat: str,
