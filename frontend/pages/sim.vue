@@ -241,31 +241,50 @@ const normalizeTexts = async (scope: 'all' | 'garbled' = 'all') => {  if (!activ
   }
 }
 
-const editContent = (index: number) => {
+// Electron 里没有 window.prompt，所以改成页内编辑（原生弹窗在桌面端直接返回 null）
+const editing = ref<{ index: number; field: 'content' | 'time' | 'type'; value: string } | null>(null)
+
+const beginEdit = (index: number, field: 'content' | 'time' | 'type') => {
   const msg = draft.value?.messages?.[index]
   if (!msg) return
-  const next = window.prompt('消息内容', String(msg.content || ''))
-  if (next === null) return
-  msg.content = next
+  editing.value = {
+    index,
+    field,
+    value: field === 'content'
+      ? String(msg.content || '')
+      : field === 'time'
+        ? toLocalInput(msg.create_time)
+        : String(msg.type || 'text')
+  }
 }
 
-const editTime = (index: number) => {
+const commitEdit = () => {
+  if (!editing.value) return
+  const { index, field, value } = editing.value
   const msg = draft.value?.messages?.[index]
-  if (!msg) return
-  const next = window.prompt('时间（YYYY-MM-DD HH:MM）', formatTime(msg.create_time) || '2026-11-26 20:00')
-  if (next === null) return
-  const ts = fromLocalInput(String(next).replace(' ', 'T'))
-  if (ts) msg.create_time = ts
+  if (!msg) {
+    editing.value = null
+    return
+  }
+  if (field === 'content') {
+    msg.content = value
+  } else if (field === 'time') {
+    const ts = fromLocalInput(value)
+    if (ts) msg.create_time = ts
+  } else if (field === 'type') {
+    const next = String(value || '').trim().toLowerCase()
+    if (TYPE_LABEL[next]) msg.type = next
+  }
+  editing.value = null
 }
 
-const changeType = (index: number) => {
-  const msg = draft.value?.messages?.[index]
-  if (!msg) return
-  const next = window.prompt('类型：text / image / sticker / voice / call / video', msg.type || 'text')
-  if (next === null) return
-  const value = String(next).trim().toLowerCase()
-  if (TYPE_LABEL[value]) msg.type = value
+const cancelEdit = () => {
+  editing.value = null
 }
+
+const editContent = (index: number) => beginEdit(index, 'content')
+const editTime = (index: number) => beginEdit(index, 'time')
+const changeType = (index: number) => beginEdit(index, 'type')
 
 const toggleSender = (index: number) => {
   const msg = draft.value?.messages?.[index]
@@ -513,6 +532,25 @@ onMounted(async () => {
                       <button @click="toggleSender(index)">换说话人</button>
                       <button class="danger" @click="removeMessage(index)">删除</button>
                     </div>
+
+                    <!-- 页内编辑：Electron 没有 window.prompt，只能用这种 -->
+                    <div v-if="editing && editing.index === index" class="sim-inline-edit">
+                      <template v-if="editing.field === 'content'">
+                        <textarea v-model="editing.value" class="sim-inline-input" rows="2" />
+                      </template>
+                      <template v-else-if="editing.field === 'time'">
+                        <input v-model="editing.value" type="datetime-local" class="sim-inline-input" />
+                      </template>
+                      <template v-else>
+                        <select v-model="editing.value" class="sim-inline-input">
+                          <option v-for="(label, key) in TYPE_LABEL" :key="key" :value="key">{{ label }}</option>
+                        </select>
+                      </template>
+                      <div class="sim-inline-actions">
+                        <button class="sim-btn sim-btn--mini sim-btn--primary" @click="commitEdit">确定</button>
+                        <button class="sim-btn sim-btn--mini" @click="cancelEdit">取消</button>
+                      </div>
+                    </div>
                   </div>
                 </div>
               </div>
@@ -634,4 +672,7 @@ onMounted(async () => {
 .sim-progress-bar { height: 6px; background: #e5e7eb; border-radius: 999px; overflow: hidden; }
 .sim-progress-bar span { display: block; height: 100%; background: #2563eb; transition: width .3s; }
 .sim-progress-text { font-size: 11px; color: #4b5563; }
+.sim-inline-edit { margin-top: 6px; padding: 6px; border: 1px solid #d1d5db; border-radius: 8px; background: #fff; display: flex; flex-direction: column; gap: 6px; width: 260px; }
+.sim-inline-input { border: 1px solid #d1d5db; border-radius: 6px; padding: 4px 6px; font-size: 12px; width: 100%; font-family: inherit; }
+.sim-inline-actions { display: flex; gap: 6px; }
 </style>
