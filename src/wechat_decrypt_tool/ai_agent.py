@@ -377,6 +377,14 @@ def _split_runs(items: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
     return runs
 
 
+def _probe_work_dir(account: Optional[str]) -> Any:
+    """图片文件探测用的临时目录（与 wechat_db_write 的工作目录一致）。"""
+    name, _db, _key = wdb._account_db(account)
+    work = wdb.backup_root_for(name) / "_work"
+    work.mkdir(parents=True, exist_ok=True)
+    return work
+
+
 def _duration_seconds(text: str) -> int:
     """从「04:20」或「260s」「260」里取通话秒数；取不到返回 0。"""
     raw = str(text or "").strip()
@@ -482,9 +490,16 @@ def execute_plan(
                     )
                 except wdb.EditBlocked:
                     media_library.build_library(account)  # execute_plan 是同步函数，直接调用
-                    media_sources[id(item)] = media_library.pick_source(
-                        account, username, item["type"], exclude=used_sources
-                    )
+                    try:
+                        media_sources[id(item)] = media_library.pick_source(
+                            account, username, item["type"], exclude=used_sources
+                        )
+                    except wdb.EditBlocked:
+                        # 素材数量少于消息条数时允许重复借用：宁可同一张图出现两次，
+                        # 也不要把后面几十条图片整批跳过（之前就是这样丢图的）
+                        media_sources[id(item)] = media_library.pick_source(
+                            account, username, item["type"], exclude=set()
+                        )
         except Exception as exc:  # noqa: BLE001
             # 实在借不到：跳过这一条（不整批失败），写入其他条目并报告跳过项
             skip_ids.add(id(item))
@@ -497,7 +512,7 @@ def execute_plan(
             _src_chat = str(picked_now.get("source_username") or username)
             try:
                 _files = wdb._image_files_by_index(
-                    account, _src_chat, int(picked_now.get("local_id") or 0), work_dir
+                    account, _src_chat, int(picked_now.get("local_id") or 0), _probe_work_dir(account)
                 )
             except Exception as exc:  # noqa: BLE001
                 logger.warning("[agent] 图片源文件探测失败（不跳过，照常尝试克隆）：%s", str(exc)[:80])
