@@ -2931,7 +2931,9 @@ def clone_message(
                 # packed 仍指向原消息的发送者，方向会错
                 origin_source, MSG_SOURCE_XML, payload, source["compress_content"],
                 packed_info(real_sender_id, str((media_copy or {}).get("file_name") or "")),
-                ctype, source["WCDB_CT_source"],
+                # source 写的是明文 XML，CT_source 必须是 0；直接抄源行的 4 会让微信
+                # 以为这是 zstd 流，解压失败后整条消息渲染空白（实测踩过）
+                ctype, 0,
             ),
         )
         con.commit()
