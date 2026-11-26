@@ -47,6 +47,29 @@ class DraftAiRewritePayload(BaseModel):
     dry_run: bool = Field(False, description="true=只预览改写结果，不落盘")
 
 
+class DraftFillMediaPayload(BaseModel):
+    max_media: int = Field(120, description="最多插入多少条媒体")
+    min_gap: int = Field(6, description="两条媒体之间至少隔多少条普通消息")
+    replace_existing: bool = Field(True, description="true=先清掉上次自动插入的媒体再插")
+
+
+@router.post("/api/sim/drafts/{draft_id}/fill_media", summary="按上下文自动补表情包/图片/语音/通话")
+async def sim_fill_media(draft_id: str, payload: DraftFillMediaPayload):
+    try:
+        draft = await asyncio.to_thread(sim_chat.load_draft, draft_id)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail={"code": "not_found", "message": str(exc)}) from exc
+
+    result = sim_chat.fill_media(
+        draft,
+        max_media=max(1, min(400, int(payload.max_media))),
+        min_gap=max(1, min(50, int(payload.min_gap))),
+        replace_existing=bool(payload.replace_existing),
+    )
+    draft = await asyncio.to_thread(sim_chat.save_draft, draft)
+    return {"status": "success", "draft": draft, **result}
+
+
 REWRITE_SYSTEM = """你是中文编辑，负责修复直播运营和主播之间的微信聊天记录里被 OCR 弄坏的字句。
 
 规则：

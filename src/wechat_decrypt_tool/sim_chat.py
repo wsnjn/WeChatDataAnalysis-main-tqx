@@ -257,6 +257,121 @@ def delete_draft(draft_id: str) -> None:
         path.unlink()
 
 
+# ---------------------------------------------------------------- 自动补媒体
+STICKER_AFTER = ("好的", "明白", "行", "对", "谢谢", "哈哈哈", "笑死", "知道了", "可以", "收到", "嗯")
+PRAISE_WORDS = ("不错", "厉害", "漂亮", "稳住", "挺好的", "可以啊", "涨了", "高了")
+IMAGE_WORDS = (
+    "封面", "标题", "歌单", "截图", "排班", "海报", "预告", "作品",
+    "数据", "榜单", "流水", "人气", "段位", "后台", "报名", "活动", "直播间",
+)
+VOICE_WORDS = ("累", "辛苦", "睡了", "晚安", "下播", "难受", "烦")
+CALL_WORDS = ("电话", "急", "赶紧", "说不清", "打给你")
+
+STICKER_POOL = ("点头", "捂脸笑", "鼓掌", "比心", "看戏", "猫猫叹气", "加油", "无语")
+IMAGE_POOL = ("直播间封面草稿", "今日榜单截图", "排班表截图", "歌单整理", "后台数据截图", "活动报名页截图")
+VOICE_POOL = ("12s", "18s", "25s")
+CALL_POOL = ("02:18", "05:49", "03:40", "08:12")
+
+
+def _pick_media_for(
+    msg: dict[str, Any],
+    prev: Optional[dict[str, Any]],
+    used: dict[str, int],
+) -> Optional[dict[str, Any]]:
+    """按上下文挑一条该插的媒体；不需要就返回 None。"""
+    sender = str(msg.get("sender") or "me")
+    text = str(msg.get("content") or "")
+    hour = 0
+    if msg.get("create_time"):
+        try:
+            hour = int(time.localtime(int(msg["create_time"])).tm_hour)
+        except (ValueError, OSError, OverflowError):
+            hour = 0
+
+    def _make(kind: str, content: str, who: str, gap: int) -> dict[str, Any]:
+        return {
+            "id": f"auto-{kind}-{used.get(kind, 0)}",
+            "sender": who,
+            "type": kind,
+            "content": content,
+            "create_time": int(msg.get("create_time") or int(time.time())) + gap,
+            "auto": True,
+        }
+
+    # 图片：聊到封面/标题/歌单/排班这类需要看图的话题（我也发，对方也发）
+    if len(text) >= 6 and any(w in text for w in IMAGE_WORDS):
+        used["image"] = used.get("image", 0) + 1
+        desc = next((w for w in IMAGE_WORDS if w in text), "资料")
+        return _make("image", f"{desc}截图", "me", 20)
+
+    # 语音：深夜且带情绪，或者明确说累/委屈
+    if sender == "peer" and len(text) >= 4 and (
+        any(w in text for w in VOICE_WORDS) or (hour >= 23 and any(w in text for w in ("我", "你", "今天")))
+    ):
+        used["voice"] = used.get("voice", 0) + 1
+        return _make("voice", VOICE_POOL[used["voice"] % len(VOICE_POOL)], "peer", 15)
+
+    # 通话：对方着急/说不清时直接打过来
+    if any(w in text for w in CALL_WORDS):
+        used["call"] = used.get("call", 0) + 1
+        return _make("call", CALL_POOL[used["call"] % len(CALL_POOL)], "peer", 40)
+
+    # 表情包：对方答应之后 / 我夸完之后
+    if sender == "peer" and len(text) <= 12 and any(text.startswith(w) or w in text for w in STICKER_AFTER):
+        used["sticker"] = used.get("sticker", 0) + 1
+        return _make("sticker", STICKER_POOL[used["sticker"] % len(STICKER_POOL)], "peer", 12)
+    if sender == "me" and len(text) <= 16 and any(w in text for w in PRAISE_WORDS):
+        used["sticker"] = used.get("sticker", 0) + 1
+        return _make("sticker", STICKER_POOL[used["sticker"] % len(STICKER_POOL)], "me", 12)
+
+    return None
+
+
+def fill_media(
+    draft: dict[str, Any],
+    *,
+    max_media: int = 120,
+    min_gap: int = 6,
+    replace_existing: bool = False,
+) -> dict[str, Any]:
+    """按上下文规则给草稿插入表情包/图片/语音/通话。
+
+    min_gap：两条媒体之间至少隔多少条普通消息，避免刷屏。
+    replace_existing=true 时先清掉以前自动插入的媒体，避免重复叠加。
+    """
+    messages = [
+        m for m in (draft.get("messages") or [])
+        if not (replace_existing and m.get("auto"))
+    ]
+    used: dict[str, int] = {}
+    out: list[dict[str, Any]] = []
+    since_media = 10_000
+    added = {"image": 0, "sticker": 0, "voice": 0, "call": 0}
+    total_added = 0
+
+    for index, msg in enumerate(messages):
+        out.append(msg)
+        since_media += 1
+        if total_added >= max_media:
+            continue
+        if str(msg.get("type") or "text") != "text":
+            continue
+        if since_media < min_gap:
+            continue
+        prev = messages[index - 1] if index else None
+        media = _pick_media_for(msg, prev, used)
+        if not media:
+            continue
+        out.append(media)
+        added[media["type"]] = added.get(media["type"], 0) + 1
+        total_added += 1
+        since_media = 0
+
+    draft["messages"] = out
+    draft["message_count"] = len(out)
+    return {"added": added, "total": total_added, "message_count": len(out)}
+
+
 # ---------------------------------------------------------------- 导入真实会话
 def to_plan_items(draft: dict[str, Any], *, start_time: Optional[int] = None) -> list[dict[str, Any]]:
     """草稿消息 -> execute_plan 认识的 items。

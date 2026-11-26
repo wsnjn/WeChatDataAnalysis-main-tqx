@@ -609,6 +609,16 @@ export const useApi = () => {
     })
   }
 
+  const fillMediaSimDraft = async (draftId, data = {}) => {
+    return await request(`/sim/drafts/${encodeURIComponent(draftId)}/fill_media`, {
+      method: 'POST',
+      body: {
+        max_media: data.max_media || 150,
+        min_gap: data.min_gap || 6,
+        replace_existing: data.replace_existing !== false
+      }
+    })
+  }
   const aiRewriteSimDraft = async (draftId, data = {}) => {
     return await request(`/sim/drafts/${encodeURIComponent(draftId)}/ai_rewrite`, {
       method: 'POST',
@@ -1559,6 +1569,7 @@ export const useApi = () => {
     parseSimDraft,
     normalizeSimDraft,
     aiRewriteSimDraft,
+    fillMediaSimDraft,
     importSimDraft,
     editBackups,
     editRollback,

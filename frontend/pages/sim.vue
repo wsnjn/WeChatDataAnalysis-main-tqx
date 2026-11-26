@@ -153,6 +153,23 @@ const saveDraft = async () => {
   }
 }
 
+const fillMedia = async () => {
+  if (!activeId.value) return
+  const ok = window.confirm('按上下文补表情包 / 图片 / 语音 / 通话？\n\n· 会先清掉上次自动补的媒体再重新补\n· 表情包跟在应答/夸奖后面，图片跟在封面·数据话题后，语音在深夜，通话在着急时')
+  if (!ok) return
+  busy.value = '补媒体中'
+  try {
+    const res = await api.fillMediaSimDraft(activeId.value, { max_media: 150, min_gap: 6, replace_existing: true })
+    if (res?.draft) draft.value = res.draft
+    const added = res?.added || {}
+    message.value = `已补：表情包 ${added.sticker || 0} / 图片 ${added.image || 0} / 语音 ${added.voice || 0} / 通话 ${added.call || 0}`
+  } catch (e: any) {
+    error.value = e?.message || '补媒体失败'
+  } finally {
+    busy.value = ''
+  }
+}
+
 const aiRewrite = async () => {
   if (!activeId.value) return
   const ok = window.confirm('用 AI 按上下文重写读不通的句子？\n\n· 只改明显乱码的行，读得通的原样保留\n· 会分批发给模型，1454 条约需 2 分钟\n· 改写后建议先浏览一遍再导入')
@@ -337,6 +354,9 @@ onMounted(async () => {
           </button>
           <button class="sim-btn" :disabled="!draft || !!busy" title="用 AI 按上下文重写读不通的句子" @click="aiRewrite">
             AI 重写乱码
+          </button>
+          <button class="sim-btn" :disabled="!draft || !!busy" title="按上下文自动补表情包/图片/语音/通话" @click="fillMedia">
+            补媒体
           </button>
         </div>
 
