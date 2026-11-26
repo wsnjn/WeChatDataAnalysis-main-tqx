@@ -192,7 +192,7 @@ const fillMedia = async () => {
   if (!ok) return
   busy.value = '补媒体中'
   try {
-    const res = await api.fillMediaSimDraft(activeId.value, { max_media: 150, min_gap: 6, replace_existing: true })
+    const res = await api.fillMediaSimDraft(activeId.value, { max_media: 240, min_gap: 4, replace_existing: true })
     if (res?.draft) draft.value = res.draft
     const added = res?.added || {}
     message.value = `已补：表情包 ${added.sticker || 0} / 图片 ${added.image || 0} / 语音 ${added.voice || 0} / 通话 ${added.call || 0}`

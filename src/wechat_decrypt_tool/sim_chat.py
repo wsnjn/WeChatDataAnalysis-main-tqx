@@ -258,25 +258,39 @@ def delete_draft(draft_id: str) -> None:
 
 
 # ---------------------------------------------------------------- 自动补媒体
-STICKER_AFTER = ("好的", "明白", "行", "对", "谢谢", "哈哈哈", "笑死", "知道了", "可以", "收到", "嗯")
-PRAISE_WORDS = ("不错", "厉害", "漂亮", "稳住", "挺好的", "可以啊", "涨了", "高了")
-IMAGE_WORDS = (
-    "封面", "标题", "歌单", "截图", "排班", "海报", "预告", "作品",
-    "数据", "榜单", "流水", "人气", "段位", "后台", "报名", "活动", "直播间",
+STICKER_AFTER = (
+    "好的", "好", "明白", "行", "对", "谢谢", "哈哈", "笑死", "知道了", "可以", "收到",
+    "嗯", "没问题", "懂了", "是吗", "真的", "也是", "太好了", "厉害", "牛", "稳", "晚安",
 )
-VOICE_WORDS = ("累", "辛苦", "睡了", "晚安", "下播", "难受", "烦")
-CALL_WORDS = ("电话", "急", "赶紧", "说不清", "打给你")
+PRAISE_WORDS = ("不错", "厉害", "漂亮", "稳住", "挺好的", "可以啊", "涨了", "高了", "牛", "顶")
+IMAGE_WORDS = (
+    "封面", "标题", "歌单", "截图", "排班", "海报", "预告", "作品", "视频",
+    "数据", "榜单", "流水", "人气", "段位", "后台", "报名", "活动", "直播间",
+    "合同", "协议", "签约", "提现", "税", "机票", "酒店", "灯光", "设备",
+)
+VOICE_WORDS = ("累", "辛苦", "睡了", "晚安", "下播", "难受", "烦", "想哭", "崩溃", "气死")
+CALL_WORDS = (
+    "电话", "急", "赶紧", "说不清", "打给你", "打电话", "语音说", "方便电话",
+    "接一下", "打给我", "当面说",
+)
 
-STICKER_POOL = ("点头", "捂脸笑", "鼓掌", "比心", "看戏", "猫猫叹气", "加油", "无语")
-IMAGE_POOL = ("直播间封面草稿", "今日榜单截图", "排班表截图", "歌单整理", "后台数据截图", "活动报名页截图")
-VOICE_POOL = ("12s", "18s", "25s")
-CALL_POOL = ("02:18", "05:49", "03:40", "08:12")
+STICKER_POOL = (
+    "点头", "捂脸笑", "鼓掌", "比心", "看戏", "猫猫叹气", "加油", "无语", "笑哭",
+    "震惊", "吃瓜", "竖大拇指", "拍桌笑", "委屈巴巴", "晚安", "抱抱",
+)
+IMAGE_POOL = (
+    "直播间封面草稿", "今日榜单截图", "排班表截图", "歌单整理", "后台数据截图",
+    "活动报名页截图", "合同截图", "结算明细截图", "机票截图", "灯光设备照片",
+)
+VOICE_POOL = ("8s", "12s", "18s", "25s", "31s")
+CALL_POOL = ("01:24", "02:18", "03:40", "05:49", "08:12", "12:06")
 
 
 def _pick_media_for(
     msg: dict[str, Any],
     prev: Optional[dict[str, Any]],
     used: dict[str, int],
+    caps: dict[str, int],
 ) -> Optional[dict[str, Any]]:
     """按上下文挑一条该插的媒体；不需要就返回 None。"""
     sender = str(msg.get("sender") or "me")
@@ -288,9 +302,12 @@ def _pick_media_for(
         except (ValueError, OSError, OverflowError):
             hour = 0
 
-    def _make(kind: str, content: str, who: str, gap: int) -> dict[str, Any]:
+    def _make(kind: str, content: str, who: str, gap: int) -> Optional[dict[str, Any]]:
+        if used.get(kind, 0) >= caps.get(kind, 999):
+            return None
+        used[kind] = used.get(kind, 0) + 1
         return {
-            "id": f"auto-{kind}-{used.get(kind, 0)}",
+            "id": f"auto-{kind}-{used[kind]}-{msg.get('id')}",
             "sender": who,
             "type": kind,
             "content": content,
@@ -298,31 +315,39 @@ def _pick_media_for(
             "auto": True,
         }
 
-    # 图片：聊到封面/标题/歌单/排班这类需要看图的话题（我也发，对方也发）
+    # 图片：聊到封面/数据/合同/结算这类需要看图的话题
     if len(text) >= 6 and any(w in text for w in IMAGE_WORDS):
-        used["image"] = used.get("image", 0) + 1
         desc = next((w for w in IMAGE_WORDS if w in text), "资料")
-        return _make("image", f"{desc}截图", "me", 20)
+        who = "peer" if (sender == "peer" and desc in ("歌单", "作品", "视频", "机票", "酒店")) else "me"
+        made = _make("image", f"{desc}相关截图", who, 20)
+        if made:
+            return made
 
-    # 语音：深夜且带情绪，或者明确说累/委屈
-    if sender == "peer" and len(text) >= 4 and (
-        any(w in text for w in VOICE_WORDS) or (hour >= 23 and any(w in text for w in ("我", "你", "今天")))
+    # 通话：说急了 / 说不清 / 深夜还在纠结
+    if any(w in text for w in CALL_WORDS) or (
+        hour >= 23 and any(w in text for w in ("怎么办", "咋办", "说不清"))
     ):
-        used["voice"] = used.get("voice", 0) + 1
-        return _make("voice", VOICE_POOL[used["voice"] % len(VOICE_POOL)], "peer", 15)
+        made = _make("call", CALL_POOL[used.get("call", 0) % len(CALL_POOL)], "peer", 40)
+        if made:
+            return made
 
-    # 通话：对方着急/说不清时直接打过来
-    if any(w in text for w in CALL_WORDS):
-        used["call"] = used.get("call", 0) + 1
-        return _make("call", CALL_POOL[used["call"] % len(CALL_POOL)], "peer", 40)
+    # 语音：深夜或情绪化的时候，对方发
+    if sender == "peer" and len(text) >= 4 and (
+        any(w in text for w in VOICE_WORDS) or (hour >= 23 and any(w in text for w in ("我", "你")))
+    ):
+        made = _make("voice", VOICE_POOL[used.get("voice", 0) % len(VOICE_POOL)], "peer", 15)
+        if made:
+            return made
 
-    # 表情包：对方答应之后 / 我夸完之后
-    if sender == "peer" and len(text) <= 12 and any(text.startswith(w) or w in text for w in STICKER_AFTER):
-        used["sticker"] = used.get("sticker", 0) + 1
-        return _make("sticker", STICKER_POOL[used["sticker"] % len(STICKER_POOL)], "peer", 12)
-    if sender == "me" and len(text) <= 16 and any(w in text for w in PRAISE_WORDS):
-        used["sticker"] = used.get("sticker", 0) + 1
-        return _make("sticker", STICKER_POOL[used["sticker"] % len(STICKER_POOL)], "me", 12)
+    # 表情包：对方应答之后 / 我夸完之后
+    if sender == "peer" and len(text) <= 14 and any(text.startswith(w) or w in text for w in STICKER_AFTER):
+        made = _make("sticker", STICKER_POOL[used.get("sticker", 0) % len(STICKER_POOL)], "peer", 12)
+        if made:
+            return made
+    if sender == "me" and len(text) <= 18 and any(w in text for w in PRAISE_WORDS):
+        made = _make("sticker", STICKER_POOL[used.get("sticker", 0) % len(STICKER_POOL)], "me", 12)
+        if made:
+            return made
 
     return None
 
@@ -330,15 +355,18 @@ def _pick_media_for(
 def fill_media(
     draft: dict[str, Any],
     *,
-    max_media: int = 120,
-    min_gap: int = 6,
+    max_media: int = 240,
+    min_gap: int = 4,
     replace_existing: bool = False,
+    caps: Optional[dict[str, int]] = None,
 ) -> dict[str, Any]:
     """按上下文规则给草稿插入表情包/图片/语音/通话。
 
     min_gap：两条媒体之间至少隔多少条普通消息，避免刷屏。
+    caps：每种媒体的数量上限（默认 表情 60 / 图片 20 / 语音 20 / 通话 8）。
     replace_existing=true 时先清掉以前自动插入的媒体，避免重复叠加。
     """
+    caps = caps or {"sticker": 130, "image": 45, "voice": 40, "call": 22}
     messages = [
         m for m in (draft.get("messages") or [])
         if not (replace_existing and m.get("auto"))
@@ -359,7 +387,7 @@ def fill_media(
         if since_media < min_gap:
             continue
         prev = messages[index - 1] if index else None
-        media = _pick_media_for(msg, prev, used)
+        media = _pick_media_for(msg, prev, used, caps)
         if not media:
             continue
         out.append(media)
