@@ -242,49 +242,78 @@ const normalizeTexts = async (scope: 'all' | 'garbled' = 'all') => {  if (!activ
 }
 
 // Electron 里没有 window.prompt，所以改成页内编辑（原生弹窗在桌面端直接返回 null）
-const editing = ref<{ index: number; field: 'content' | 'time' | 'type'; value: string } | null>(null)
+// 用三个独立 ref 而不是嵌套对象，避免模板里 editing.value 的读写歧义
+const editIndex = ref(-1)
+const editField = ref<'content' | 'time' | 'type'>('content')
+const editValue = ref('')
 
 const beginEdit = (index: number, field: 'content' | 'time' | 'type') => {
   const msg = draft.value?.messages?.[index]
   if (!msg) return
-  editing.value = {
-    index,
-    field,
-    value: field === 'content'
-      ? String(msg.content || '')
-      : field === 'time'
-        ? toLocalInput(msg.create_time)
-        : String(msg.type || 'text')
-  }
-}
-
-const commitEdit = () => {
-  if (!editing.value) return
-  const { index, field, value } = editing.value
-  const msg = draft.value?.messages?.[index]
-  if (!msg) {
-    editing.value = null
-    return
-  }
-  if (field === 'content') {
-    msg.content = value
-  } else if (field === 'time') {
-    const ts = fromLocalInput(value)
-    if (ts) msg.create_time = ts
-  } else if (field === 'type') {
-    const next = String(value || '').trim().toLowerCase()
-    if (TYPE_LABEL[next]) msg.type = next
-  }
-  editing.value = null
+  editIndex.value = index
+  editField.value = field
+  editValue.value = field === 'content'
+    ? String(msg.content || '')
+    : field === 'time'
+      ? (formatTime(msg.create_time) || '2025-06-06 21:12')
+      : String(msg.type || 'text')
 }
 
 const cancelEdit = () => {
-  editing.value = null
+  editIndex.value = -1
+  editValue.value = ''
+}
+
+const commitEdit = () => {
+  const index = editIndex.value
+  const field = editField.value
+  const value = editValue.value
+  const msg = draft.value?.messages?.[index]
+  if (msg) {
+    if (field === 'content') {
+      msg.content = value
+    } else if (field === 'time') {
+      const ts = fromLocalInput(String(value).replace(' ', 'T'))
+      if (ts) {
+        msg.create_time = ts
+        sortMessages()
+        message.value = '时间已改，已按时间重排（记得点「保存」写回文件）'
+      }
+    } else {
+      const next = String(value || '').trim().toLowerCase()
+      if (TYPE_LABEL[next]) msg.type = next
+    }
+    message.value = '已修改（记得点「保存」写回文件）'
+  }
+  cancelEdit()
+}
+
+const fillNow = () => {
+  editValue.value = formatTime(Math.floor(Date.now() / 1000))
 }
 
 const editContent = (index: number) => beginEdit(index, 'content')
 const editTime = (index: number) => beginEdit(index, 'time')
 const changeType = (index: number) => beginEdit(index, 'type')
+
+// 改完时间要按时间重排，否则界面上顺序和实际写入顺序不一致
+const sortMessages = () => {
+  const list = draft.value?.messages
+  if (!Array.isArray(list) || list.length < 2) return
+  const indexed = list.map((msg, i) => ({ msg, i }))
+  indexed.sort((a, b) => {
+    const ta = Number(a.msg.create_time || 0)
+    const tb = Number(b.msg.create_time || 0)
+    if (ta !== tb) return ta - tb
+    return a.i - b.i // 同一秒保持原顺序
+  })
+  draft.value!.messages = indexed.map((x) => x.msg)
+}
+
+const onSortByTime = () => {
+  sortMessages()
+  message.value = '已按时间重排'
+}
 
 const toggleSender = (index: number) => {
   const msg = draft.value?.messages?.[index]
@@ -310,6 +339,7 @@ const addMessage = (sender: string) => {
       create_time: last?.create_time ? Number(last.create_time) + 60 : Math.floor(Date.now() / 1000)
     }
   ]
+  sortMessages()
 }
 
 const loadContacts = async () => {
@@ -439,6 +469,9 @@ onMounted(async () => {
           <button class="sim-btn" :disabled="!draft || !!busy" title="按上下文自动补表情包/图片/语音/通话" @click="fillMedia">
             补媒体
           </button>
+          <button class="sim-btn" :disabled="!draft || !!busy" title="按 create_time 重新排序（改完时间会自动排，这里可手动触发）" @click="onSortByTime">
+            按时间重排
+          </button>
         </div>
 
         <div v-if="!draft" class="sim-empty">左侧新建一个草稿，或点选已有草稿</div>
@@ -526,28 +559,35 @@ onMounted(async () => {
                     </div>
 
                     <div class="sim-msg-actions">
-                      <button @click="editContent(index)">改内容</button>
-                      <button @click="editTime(index)">改时间</button>
-                      <button @click="changeType(index)">改类型</button>
-                      <button @click="toggleSender(index)">换说话人</button>
-                      <button class="danger" @click="removeMessage(index)">删除</button>
+                      <button type="button" @click="editContent(index)">改内容</button>
+                      <button type="button" @click="editTime(index)">改时间</button>
+                      <button type="button" @click="changeType(index)">改类型</button>
+                      <button type="button" @click="toggleSender(index)">换说话人</button>
+                      <button type="button" class="danger" @click="removeMessage(index)">删除</button>
                     </div>
 
                     <!-- 页内编辑：Electron 没有 window.prompt，只能用这种 -->
-                    <div v-if="editing && editing.index === index" class="sim-inline-edit">
-                      <template v-if="editing.field === 'content'">
-                        <textarea v-model="editing.value" class="sim-inline-input" rows="2" />
+                    <div v-if="editIndex === index" class="sim-inline-edit" @click.stop>
+                      <div class="sim-inline-title">
+                        {{ editField === 'content' ? '改内容' : editField === 'time' ? '改时间' : '改类型' }}
+                      </div>
+                      <textarea
+                        v-if="editField === 'content'"
+                        v-model="editValue"
+                        class="sim-inline-input"
+                        rows="3"
+                        placeholder="输入消息内容"
+                      />
+                      <template v-else-if="editField === 'time'">
+                        <input v-model="editValue" type="text" class="sim-inline-input" placeholder="2025-06-06 21:12" />
+                        <div class="sim-inline-hint">格式：YYYY-MM-DD HH:MM</div>
                       </template>
-                      <template v-else-if="editing.field === 'time'">
-                        <input v-model="editing.value" type="datetime-local" class="sim-inline-input" />
-                      </template>
-                      <template v-else>
-                        <select v-model="editing.value" class="sim-inline-input">
-                          <option v-for="(label, key) in TYPE_LABEL" :key="key" :value="key">{{ label }}</option>
-                        </select>
-                      </template>
+                      <select v-else v-model="editValue" class="sim-inline-input">
+                        <option v-for="(label, key) in TYPE_LABEL" :key="key" :value="key">{{ label }}</option>
+                      </select>
                       <div class="sim-inline-actions">
                         <button class="sim-btn sim-btn--mini sim-btn--primary" @click="commitEdit">确定</button>
+                        <button v-if="editField === 'time'" class="sim-btn sim-btn--mini" @click="fillNow">现在</button>
                         <button class="sim-btn sim-btn--mini" @click="cancelEdit">取消</button>
                       </div>
                     </div>
@@ -675,4 +715,7 @@ onMounted(async () => {
 .sim-inline-edit { margin-top: 6px; padding: 6px; border: 1px solid #d1d5db; border-radius: 8px; background: #fff; display: flex; flex-direction: column; gap: 6px; width: 260px; }
 .sim-inline-input { border: 1px solid #d1d5db; border-radius: 6px; padding: 4px 6px; font-size: 12px; width: 100%; font-family: inherit; }
 .sim-inline-actions { display: flex; gap: 6px; }
+.sim-inline-title { font-size: 11px; color: #6b7280; }
+.sim-inline-hint { font-size: 10px; color: #9ca3af; }
+.sim-inline-edit { width: 280px; }
 </style>
