@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, nextTick, onMounted, ref } from 'vue'
 
 const api = useApi()
 const chatAccounts = useChatAccountsStore()
@@ -47,6 +47,39 @@ const canImport = computed(() => {
   if (importMode.value === 'replace' && replaceConfirmText.value.trim() !== '确认清空') return false
   return true
 })
+
+// 媒体筛选：用来快速定位「哪里发了图片/表情包/通话」
+const filterType = ref<'all' | 'text' | 'image' | 'sticker' | 'voice' | 'call'>('all')
+const jumpHighlight = ref(-1)
+
+const typeCounts = computed(() => {
+  const list = draft.value?.messages || []
+  const out: Record<string, number> = { text: 0, image: 0, sticker: 0, voice: 0, call: 0, video: 0 }
+  for (const m of list) {
+    const key = String(m.type || 'text')
+    out[key] = (out[key] || 0) + 1
+  }
+  return out
+})
+
+const filteredEntries = computed(() => {
+  const list = draft.value?.messages || []
+  if (filterType.value === 'all') return []
+  return list
+    .map((msg: any, index: number) => ({ msg, index }))
+    .filter(({ msg }: any) => String(msg.type || 'text') === filterType.value)
+})
+
+const jumpToMessage = async (index: number) => {
+  filterType.value = 'all'
+  jumpHighlight.value = index
+  await nextTick()
+  const el = document.getElementById(`sim-msg-${index}`)
+  if (el) el.scrollIntoView({ block: 'center', behavior: 'smooth' })
+  window.setTimeout(() => {
+    if (jumpHighlight.value === index) jumpHighlight.value = -1
+  }, 2200)
+}
 
 const formatTime = (ts: number | null | undefined) => {
   if (!ts) return ''
@@ -362,52 +395,101 @@ onMounted(async () => {
 
         <div v-if="!draft" class="sim-empty">左侧新建一个草稿，或点选已有草稿</div>
 
-        <div v-else class="sim-messages">
-          <div class="sim-add-row">
-            <button class="sim-btn sim-btn--mini" @click="addMessage('me')">+ 我发一条</button>
-            <button class="sim-btn sim-btn--mini" @click="addMessage('peer')">+ 对方发一条</button>
+        <template v-else>
+          <!-- 筛选条：快速定位图片/表情包/语音/通话 -->
+          <div class="sim-filter">
+            <button :class="['sim-filter-btn', { active: filterType === 'all' }]" @click="filterType = 'all'">
+              全部 {{ draft.messages?.length || 0 }}
+            </button>
+            <button :class="['sim-filter-btn', { active: filterType === 'image' }]" @click="filterType = 'image'">
+              图片 {{ typeCounts.image || 0 }}
+            </button>
+            <button :class="['sim-filter-btn', { active: filterType === 'sticker' }]" @click="filterType = 'sticker'">
+              表情包 {{ typeCounts.sticker || 0 }}
+            </button>
+            <button :class="['sim-filter-btn', { active: filterType === 'voice' }]" @click="filterType = 'voice'">
+              语音 {{ typeCounts.voice || 0 }}
+            </button>
+            <button :class="['sim-filter-btn', { active: filterType === 'call' }]" @click="filterType = 'call'">
+              通话 {{ typeCounts.call || 0 }}
+            </button>
+            <button :class="['sim-filter-btn', { active: filterType === 'text' }]" @click="filterType = 'text'">
+              文字 {{ typeCounts.text || 0 }}
+            </button>
           </div>
 
-          <div v-for="(msg, index) in draft.messages" :key="msg.id || index" class="mb-4 sim-row-msg">
-            <div v-if="showDivider(index)" class="flex justify-center mb-3">
-              <div class="message-time-divider px-2.5 py-0.5 text-xs">{{ formatTime(msg.create_time) || '未设置时间' }}</div>
+          <!-- 筛选结果列表：一条一行，点一下就跳到聊天里那条 -->
+          <div v-if="filterType !== 'all'" class="sim-filter-list">
+            <div v-if="!filteredEntries.length" class="sim-empty sim-empty--small">
+              这个草稿里还没有「{{ TYPE_LABEL[filterType] || filterType }}」，可以在上面点「补媒体」
+            </div>
+            <div
+              v-for="entry in filteredEntries"
+              :key="entry.index"
+              class="sim-filter-item"
+              @click="jumpToMessage(entry.index)"
+            >
+              <span class="sim-filter-time">{{ formatTime(entry.msg.create_time) }}</span>
+              <span class="sim-filter-who">{{ entry.msg.sender === 'me' ? '我' : (draft.peer_name || '对方') }}</span>
+              <span class="sim-filter-tag">{{ TYPE_LABEL[entry.msg.type] }}</span>
+              <span class="sim-filter-text">{{ entry.msg.content || '（空）' }}</span>
+              <span class="sim-filter-go">定位 →</span>
+            </div>
+          </div>
+
+          <div v-else class="sim-messages">
+            <div class="sim-add-row">
+              <button class="sim-btn sim-btn--mini" @click="addMessage('me')">+ 我发一条</button>
+              <button class="sim-btn sim-btn--mini" @click="addMessage('peer')">+ 对方发一条</button>
             </div>
 
-            <div class="flex items-center" :class="msg.sender === 'me' ? 'justify-end' : 'justify-start'">
-              <div class="flex items-start max-w-md" :class="msg.sender === 'me' ? 'flex-row-reverse' : ''">
-                <div
-                  class="message-avatar h-[34px] w-[34px] flex-shrink-0 overflow-hidden rounded-md bg-gray-300"
-                  :class="msg.sender === 'me' ? 'ml-2.5' : 'mr-2.5'"
-                >
-                  <div class="w-full h-full flex items-center justify-center text-white text-xs font-bold">
-                    {{ avatarText(msg) }}
-                  </div>
-                </div>
+            <div
+              v-for="(msg, index) in draft.messages"
+              :id="`sim-msg-${index}`"
+              :key="msg.id || index"
+              class="mb-4 sim-row-msg"
+              :class="{ 'sim-row-highlight': jumpHighlight === index }"
+            >
+              <div v-if="showDivider(index)" class="flex justify-center mb-3">
+                <div class="message-time-divider px-2.5 py-0.5 text-xs">{{ formatTime(msg.create_time) || '未设置时间' }}</div>
+              </div>
 
-                <div class="flex flex-col relative group" :class="msg.sender === 'me' ? 'items-end' : 'items-start'">
+              <div class="flex items-center" :class="msg.sender === 'me' ? 'justify-end' : 'justify-start'">
+                <div class="flex items-start max-w-md" :class="msg.sender === 'me' ? 'flex-row-reverse' : ''">
                   <div
-                    class="px-3 py-1.5 text-[13px] max-w-sm relative msg-bubble whitespace-pre-wrap break-words leading-relaxed"
-                    :class="msg.sender === 'me' ? 'bg-[#95EC69] text-black bubble-tail-r' : 'bg-white text-gray-800 bubble-tail-l'"
+                    class="message-avatar h-[34px] w-[34px] flex-shrink-0 overflow-hidden rounded-md bg-gray-300"
+                    :class="msg.sender === 'me' ? 'ml-2.5' : 'mr-2.5'"
                   >
-                    <template v-if="msg.type === 'text'">{{ msg.content || '（空）' }}</template>
-                    <template v-else>
-                      <span class="sim-media-tag">{{ TYPE_LABEL[msg.type] }}</span>
-                      <span>{{ msg.content }}</span>
-                    </template>
+                    <div class="w-full h-full flex items-center justify-center text-white text-xs font-bold">
+                      {{ avatarText(msg) }}
+                    </div>
                   </div>
 
-                  <div class="sim-msg-actions">
-                    <button @click="editContent(index)">改内容</button>
-                    <button @click="editTime(index)">改时间</button>
-                    <button @click="changeType(index)">改类型</button>
-                    <button @click="toggleSender(index)">换说话人</button>
-                    <button class="danger" @click="removeMessage(index)">删除</button>
+                  <div class="flex flex-col relative group" :class="msg.sender === 'me' ? 'items-end' : 'items-start'">
+                    <div
+                      class="px-3 py-1.5 text-[13px] max-w-sm relative msg-bubble whitespace-pre-wrap break-words leading-relaxed"
+                      :class="msg.sender === 'me' ? 'bg-[#95EC69] text-black bubble-tail-r' : 'bg-white text-gray-800 bubble-tail-l'"
+                    >
+                      <template v-if="msg.type === 'text'">{{ msg.content || '（空）' }}</template>
+                      <template v-else>
+                        <span class="sim-media-tag">{{ TYPE_LABEL[msg.type] }}</span>
+                        <span>{{ msg.content }}</span>
+                      </template>
+                    </div>
+
+                    <div class="sim-msg-actions">
+                      <button @click="editContent(index)">改内容</button>
+                      <button @click="editTime(index)">改时间</button>
+                      <button @click="changeType(index)">改类型</button>
+                      <button @click="toggleSender(index)">换说话人</button>
+                      <button class="danger" @click="removeMessage(index)">删除</button>
+                    </div>
                   </div>
                 </div>
               </div>
             </div>
           </div>
-        </div>
+        </template>
       </section>
 
       <!-- 右：导入 -->
@@ -485,6 +567,20 @@ onMounted(async () => {
 .sim-chat { flex: 1; min-width: 0; background: var(--chat-bg, #f5f5f5); border: 1px solid #e5e7eb; border-radius: 10px; display: flex; flex-direction: column; overflow: hidden; }
 .sim-chat-head { display: flex; gap: 8px; padding: 8px; background: #fff; border-bottom: 1px solid #f3f4f6; }
 .sim-empty { flex: 1; display: flex; align-items: center; justify-content: center; color: #9ca3af; font-size: 13px; }
+.sim-filter { display: flex; flex-wrap: wrap; gap: 6px; padding: 8px 10px; background: #fff; border-bottom: 1px solid #f3f4f6; }
+.sim-filter-btn { border: 1px solid #e5e7eb; background: #fff; border-radius: 999px; padding: 3px 10px; font-size: 12px; color: #4b5563; cursor: pointer; }
+.sim-filter-btn:hover { background: #f9fafb; }
+.sim-filter-btn.active { background: #2563eb; border-color: #2563eb; color: #fff; }
+.sim-filter-list { flex: 1; overflow: auto; padding: 8px 10px; display: flex; flex-direction: column; gap: 2px; }
+.sim-filter-item { display: flex; align-items: center; gap: 8px; font-size: 12px; padding: 6px 8px; border-radius: 6px; cursor: pointer; }
+.sim-filter-item:hover { background: #eff6ff; }
+.sim-filter-time { color: #9ca3af; font-size: 11px; width: 118px; flex-shrink: 0; }
+.sim-filter-who { color: #374151; width: 46px; flex-shrink: 0; }
+.sim-filter-tag { background: #eef2ff; color: #4338ca; border-radius: 4px; padding: 0 5px; font-size: 11px; flex-shrink: 0; }
+.sim-filter-text { color: #111827; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sim-filter-go { color: #2563eb; font-size: 11px; flex-shrink: 0; }
+.sim-empty--small { font-size: 12px; padding: 24px 0; }
+.sim-row-highlight { background: #fef9c3; border-radius: 8px; transition: background .3s; }
 .sim-messages { flex: 1; overflow: auto; padding: 14px 12px; display: flex; flex-direction: column; }
 .sim-add-row { display: flex; gap: 6px; justify-content: center; margin-bottom: 14px; }
 .sim-row-msg { width: 100%; }
