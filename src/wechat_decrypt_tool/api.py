@@ -28,6 +28,7 @@ from .routers.chat_contacts import router as _chat_contacts_router
 from .routers.chat_export import router as _chat_export_router
 from .routers.chat_edit import router as _chat_edit_router
 from .routers.ai import router as _ai_router
+from .routers.sim import router as _sim_router
 from .routers.images import router as _images_router
 from .routers.chat_media import router as _chat_media_router
 from .routers.decrypt import router as _decrypt_router
@@ -145,6 +146,7 @@ app.include_router(_chat_export_router)
 app.include_router(_chat_edit_router)
 app.include_router(_images_router)
 app.include_router(_ai_router)
+app.include_router(_sim_router)
 app.include_router(_chat_media_router)
 app.include_router(_sns_router)
 app.include_router(_sns_export_router)

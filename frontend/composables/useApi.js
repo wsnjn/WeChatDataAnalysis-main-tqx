@@ -564,6 +564,57 @@ export const useApi = () => {
     })
   }
 
+  // ---- 模拟聊天草稿（本地编辑 → 导入真实好友会话）
+  const listSimDrafts = async () => await request('/sim/drafts')
+
+  const createSimDraft = async (data = {}) => {
+    return await request('/sim/drafts', {
+      method: 'POST',
+      body: {
+        title: data.title || '',
+        text: data.text || '',
+        peer_name: data.peer_name || ''
+      }
+    })
+  }
+
+  const getSimDraft = async (draftId) => await request(`/sim/drafts/${encodeURIComponent(draftId)}`)
+
+  const saveSimDraft = async (draftId, data = {}) => {
+    return await request(`/sim/drafts/${encodeURIComponent(draftId)}`, {
+      method: 'PUT',
+      body: {
+        title: data.title ?? null,
+        peer_name: data.peer_name ?? null,
+        messages: Array.isArray(data.messages) ? data.messages : null
+      }
+    })
+  }
+
+  const deleteSimDraft = async (draftId) => {
+    return await request(`/sim/drafts/${encodeURIComponent(draftId)}`, { method: 'DELETE' })
+  }
+
+  const parseSimDraft = async (draftId, data = {}) => {
+    return await request(`/sim/drafts/${encodeURIComponent(draftId)}/parse`, {
+      method: 'POST',
+      body: { text: data.text || '', replace: data.replace !== false }
+    })
+  }
+
+  const importSimDraft = async (draftId, data = {}) => {
+    return await request(`/sim/drafts/${encodeURIComponent(draftId)}/import`, {
+      method: 'POST',
+      body: {
+        account: data.account,
+        username: data.username,
+        start_time: data.start_time || null,
+        confirm: !!data.confirm,
+        restart_wechat: data.restart_wechat !== false
+      }
+    })
+  }
+
   const editBackups = async (params = {}) => {
     const query = new URLSearchParams()
     if (params && params.account) query.set('account', params.account)
@@ -1480,6 +1531,13 @@ export const useApi = () => {
     editPreflight,
     editApply,
     editAutoApply,
+    listSimDrafts,
+    createSimDraft,
+    getSimDraft,
+    saveSimDraft,
+    deleteSimDraft,
+    parseSimDraft,
+    importSimDraft,
     editBackups,
     editRollback,
     sendChatMessage,

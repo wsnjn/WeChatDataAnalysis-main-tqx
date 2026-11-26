@@ -377,6 +377,23 @@ def _split_runs(items: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
     return runs
 
 
+def _duration_seconds(text: str) -> int:
+    """从「04:20」或「260s」「260」里取通话秒数；取不到返回 0。"""
+    raw = str(text or "").strip()
+    if not raw:
+        return 0
+    m = re.search(r"(\d{1,3})\s*[:：]\s*(\d{1,2})", raw)
+    if m:
+        minutes, seconds = int(m.group(1)), int(m.group(2))
+        total = minutes * 60 + seconds
+    else:
+        m = re.search(r"(\d{1,5})", raw)
+        if not m:
+            return 0
+        total = int(m.group(1))
+    return total if 1 <= total <= 7200 else 0
+
+
 def execute_plan(
     account: str,
     username: str,
@@ -515,6 +532,22 @@ def execute_plan(
                     written += 1
                     results.append({"batch": index, "ok": True, "type": item["type"],
                                     "local_id": out.get("local_id"), "source_local_id": source["local_id"]})
+                    # 通话的时长要按草稿里写的来（克隆只复制了源消息的时长）
+                    if item["type"] == "call":
+                        seconds = _duration_seconds(item.get("content") or "")
+                        if seconds and out.get("table") and out.get("local_id"):
+                            try:
+                                wdb.apply_edits(
+                                    account,
+                                    [{"table": out["table"], "local_id": int(out["local_id"]),
+                                      "call_duration": int(seconds),
+                                      "create_time": item.get("create_time")}],
+                                    confirm=True,
+                                    allow_wechat_running=True,
+                                )
+                                results[-1]["call_duration"] = int(seconds)
+                            except Exception as dur_exc:  # noqa: BLE001
+                                results[-1]["call_duration_error"] = str(dur_exc)[:120]
                 except Exception as exc:  # noqa: BLE001
                     skipped.append({"type": item["type"], "reason": str(exc)[:160]})
                     results.append({"batch": index, "ok": False, "type": item["type"],
