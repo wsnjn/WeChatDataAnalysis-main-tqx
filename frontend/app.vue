@@ -115,6 +115,7 @@ const accountDataRoutePrefixes = [
   '/sns',
   '/favorites',
   '/contacts',
+  '/sim',
   '/biz',
   '/mini-programs',
   '/finder',
