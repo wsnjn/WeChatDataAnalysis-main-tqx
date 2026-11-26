@@ -37,6 +37,7 @@ class DraftImportPayload(BaseModel):
     account: str
     username: str = Field(..., description="目标真实会话的 username（wxid）")
     start_time: Optional[int] = Field(None, description="整体时间起点（秒）；不传就按草稿里的时间")
+    mode: str = Field("append", description="append=追加到现有记录后面；replace=先清空该会话再写入")
     confirm: bool = False
     restart_wechat: bool = True
 
@@ -118,8 +119,18 @@ async def sim_import_draft(draft_id: str, payload: DraftImportPayload):
     if not items:
         raise HTTPException(status_code=400, detail={"code": "empty_draft", "message": "草稿里没有消息"})
 
+    mode = "replace" if str(payload.mode or "").strip().lower() == "replace" else "append"
+
     def _run() -> dict[str, Any]:
-        return ai_agent.execute_plan(payload.account, payload.username, items, confirm=True)
+        cleared: dict[str, Any] = {}
+        if mode == "replace":
+            # 先把这个会话的历史清空（clear_chat 内部会先备份），再整段写入
+            cleared = wdb.clear_chat(payload.account, payload.username, confirm=True)
+        result = ai_agent.execute_plan(payload.account, payload.username, items, confirm=True)
+        if cleared:
+            result["cleared"] = cleared
+        result["mode"] = mode
+        return result
 
     try:
         if payload.restart_wechat:
@@ -134,4 +145,4 @@ async def sim_import_draft(draft_id: str, payload: DraftImportPayload):
         logger.exception("[sim] 导入失败")
         raise HTTPException(status_code=500, detail={"code": "import_failed", "message": str(exc)}) from exc
 
-    return {"status": "success", "attempted": len(items), **(result or {})}
+    return {"status": "success", "attempted": len(items), "mode": mode, **(result or {})}

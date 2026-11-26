@@ -21,7 +21,15 @@ const contacts = ref<any[]>([])
 const contactKeyword = ref('')
 const targetUsername = ref('')
 const restartWechat = ref(true)
+const importMode = ref<'append' | 'replace'>('append')
+const replaceConfirmText = ref('')
 const importResult = ref<any>(null)
+
+const canImport = computed(() => {
+  if (!activeId.value || !targetUsername.value || !!busy.value) return false
+  if (importMode.value === 'replace' && replaceConfirmText.value.trim() !== '确认清空') return false
+  return true
+})
 
 const TYPE_LABEL: Record<string, string> = {
   text: '文字',
@@ -202,14 +210,19 @@ const loadContacts = async () => {
 
 const doImport = async () => {
   if (!activeId.value || !targetUsername.value) return
-  const ok = window.confirm(`把 ${draft.value?.messages?.length || 0} 条消息导入到这个会话？\n导入会写入微信库（自动退出并重启微信）。`)
-  if (!ok) return
-  busy.value = '导入中（自动退微信）'
+  const count = draft.value?.messages?.length || 0
+  const replace = importMode.value === 'replace'
+  const tip = replace
+    ? `⚠ 会先清空这个会话的全部历史消息，再写入 ${count} 条。\n（写前会自动备份 message_0.db）\n\n确定继续？`
+    : `把 ${count} 条消息追加到这个会话？\n导入会写入微信库（自动退出并重启微信）。`
+  if (!window.confirm(tip)) return
+  busy.value = replace ? '清空并写入中（自动退微信）' : '导入中（自动退微信）'
   importResult.value = null
   try {
     const data = await api.importSimDraft(activeId.value, {
       account: chatAccounts.selectedAccount,
       username: targetUsername.value,
+      mode: importMode.value,
       confirm: true,
       restart_wechat: restartWechat.value
     })
@@ -325,8 +338,22 @@ onMounted(async () => {
           <label class="sim-check">
             <input v-model="restartWechat" type="checkbox" /> 写完自动重启微信
           </label>
-          <button class="sim-btn sim-btn--primary" :disabled="!activeId || !targetUsername || !!busy" @click="doImport">
-            导入 {{ draft?.messages?.length || 0 }} 条
+          <div class="sim-modes">
+            <label class="sim-check">
+              <input v-model="importMode" type="radio" value="append" /> 追加到现有记录后面
+            </label>
+            <label class="sim-check">
+              <input v-model="importMode" type="radio" value="replace" /> 清空该会话后重写
+            </label>
+          </div>
+          <input
+            v-if="importMode === 'replace'"
+            v-model="replaceConfirmText"
+            class="sim-input"
+            placeholder="输入「确认清空」才能执行"
+          />
+          <button class="sim-btn sim-btn--primary" :disabled="!canImport" @click="doImport">
+            {{ importMode === 'replace' ? '清空并导入' : '导入' }} {{ draft?.messages?.length || 0 }} 条
           </button>
           <div v-if="importResult" class="sim-result">
             <div>写入 {{ importResult.written ?? 0 }} / {{ importResult.attempted ?? 0 }}</div>
@@ -389,6 +416,7 @@ onMounted(async () => {
 .sim-msg-actions button:hover { color: #2563eb; }
 .sim-msg-actions button.danger:hover { color: #dc2626; }
 .sim-check { font-size: 12px; color: #374151; display: flex; align-items: center; gap: 6px; }
+.sim-modes { display: flex; flex-direction: column; gap: 4px; padding: 6px 0; border-top: 1px dashed #e5e7eb; }
 .sim-result { font-size: 11px; color: #374151; background: #f9fafb; border-radius: 6px; padding: 8px; display: flex; flex-direction: column; gap: 3px; }
 .sim-result-step { color: #6b7280; }
 </style>

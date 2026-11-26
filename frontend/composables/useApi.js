@@ -609,6 +609,7 @@ export const useApi = () => {
         account: data.account,
         username: data.username,
         start_time: data.start_time || null,
+        mode: data.mode === 'replace' ? 'replace' : 'append',
         confirm: !!data.confirm,
         restart_wechat: data.restart_wechat !== false
       }
