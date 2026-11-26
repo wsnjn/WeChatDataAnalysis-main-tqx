@@ -492,14 +492,18 @@ def execute_plan(
             logger.warning("[agent] 跳过缺少素材的条目 type=%s: %s", item["type"], exc)
         picked_now = media_sources.get(id(item))
         # 图片源必须同时有主图和缩略图，缺一个写进去必然显示异常 → 直接跳过
+        # 注意：_image_files_by_index 的第一参是**会话 wxid**，不是 Msg_ 表名
         if picked_now and item["type"] == "image":
+            _src_chat = str(picked_now.get("source_username") or username)
             try:
                 _files = wdb._image_files_by_index(
-                    account, str(picked_now.get("table") or ""), int(picked_now.get("local_id") or 0), work_dir
+                    account, _src_chat, int(picked_now.get("local_id") or 0), work_dir
                 )
-            except Exception:  # noqa: BLE001
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("[agent] 图片源文件探测失败（不跳过，照常尝试克隆）：%s", str(exc)[:80])
                 _files = {}
-            if not (_files.get(131073) and _files.get(262145)):
+            # 只有明确查到文件清单、且缺主图/缩略图时才跳过；查不到就不拦
+            if _files and not (_files.get(131073) and _files.get(262145)):
                 skip_ids.add(id(item))
                 skipped.append({"type": "image", "reason": "源图缺主图或缩略图，放进去也显示不出来"})
                 picked_now = None
@@ -507,6 +511,7 @@ def execute_plan(
             used_sources.add((str(picked_now.get("table")), int(picked_now.get("local_id") or 0)))
 
     image_local_ids: list[int] = []
+    stopped_reason = ""
     total_items = len(items)
     done_items = 0
     index = 0
@@ -579,7 +584,10 @@ def execute_plan(
                                     "error": str(exc)[:160], "skipped_item": True})
                     continue
         except Exception as exc:  # noqa: BLE001
+            # 这条以前静默 break，导致「导入只写了一半却看不到原因」
+            logger.error("[agent] 第 %s 批写库失败，中止后续写入：%s", index, str(exc)[:300])
             results.append({"batch": index, "ok": False, "error": str(exc)[:300]})
+            stopped_reason = str(exc)[:300]
             break
 
     # 会话预览对齐到真实最后一条（追加+克隆混合写时容易停在中间）
@@ -618,6 +626,7 @@ def execute_plan(
         "skipped": skipped,
         "stopped": written < len(items) - len(skipped),
         "image_problems": image_problems,
+        "stopped_reason": stopped_reason,
     }
 
 

@@ -240,9 +240,35 @@ def load_draft(draft_id: str) -> dict[str, Any]:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+def sort_messages(draft: dict[str, Any]) -> dict[str, Any]:
+    """按 create_time 稳定排序草稿消息（同一秒保持原顺序）。
+
+    保存时调用，保证「界面顺序 / 文件顺序 / 写入微信顺序」三者一致。
+    """
+    messages = draft.get("messages")
+    if not isinstance(messages, list) or len(messages) < 2:
+        return draft
+    indexed = list(enumerate(messages))
+
+    def key(item: tuple[int, dict[str, Any]]) -> tuple[int, int]:
+        order, msg = item
+        try:
+            ts = int(msg.get("create_time") or 0)
+        except (TypeError, ValueError):
+            ts = 0
+        return (ts, order)
+
+    indexed.sort(key=key)
+    draft["messages"] = [msg for _order, msg in indexed]
+    return draft
+
+
 def save_draft(draft: dict[str, Any]) -> dict[str, Any]:
     messages = normalize_messages(draft.get("messages") or [])
     draft["messages"] = messages
+    # 保存即排序：保证文件顺序 = 导入顺序，避免「界面改了时间但写入还是老顺序」
+    sort_messages(draft)
+    messages = draft["messages"]
     draft["message_count"] = len(messages)
     draft["updated_at"] = int(time.time())
     _draft_path(draft["id"]).write_text(
