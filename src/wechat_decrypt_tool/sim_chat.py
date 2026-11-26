@@ -82,10 +82,16 @@ def _parse_header_time(raw: str, fallback_year: int = 2025) -> Optional[int]:
 
 
 def parse_template(text: str, *, default_year: int = 2025) -> dict[str, Any]:
-    """把模板文本解析成草稿消息列表。"""
+    """把模板文本解析成草稿消息列表。
+
+    时间规则：每个「== 日期 时间 ==」段落头重置段内计数，
+    段内第 n 条 = 段落头时间 + (n-1)*45 秒。
+    早先版本用全局计数，导致后面的段落被推出去几十小时、时间线上挤成一团。
+    """
     messages: list[dict[str, Any]] = []
     peer_names: list[str] = []
     cursor: Optional[int] = None
+    block_index = 0
     seq = 0
 
     for raw_line in str(text or "").splitlines():
@@ -97,6 +103,7 @@ def parse_template(text: str, *, default_year: int = 2025) -> dict[str, Any]:
             parsed = _parse_header_time(header.group("date"), default_year)
             if parsed:
                 cursor = parsed
+                block_index = 0
             continue
 
         m = LINE_RE.match(line)
@@ -119,14 +126,14 @@ def parse_template(text: str, *, default_year: int = 2025) -> dict[str, Any]:
             kind = MARKER_TYPES.get(marker, "text")
             content = media.group("body").strip()
             if kind == "call":
-                # 通话把时长塞进 content，交给后续写库解析
                 content = content or "03:00"
 
         seq += 1
+        block_index += 1
         if cursor is None:
             create_time = None
         else:
-            create_time = cursor + (seq - 1) * 45
+            create_time = cursor + (block_index - 1) * 45
         messages.append(
             {
                 "id": f"m{seq}",
@@ -252,32 +259,45 @@ def delete_draft(draft_id: str) -> None:
 
 # ---------------------------------------------------------------- 导入真实会话
 def to_plan_items(draft: dict[str, Any], *, start_time: Optional[int] = None) -> list[dict[str, Any]]:
-    """草稿消息 -> execute_plan 认识的 items。"""
+    """草稿消息 -> execute_plan 认识的 items。
+
+    关键：**不能强行把时间改成单调递增**。
+    模板本身不一定是按时间排的（OCR 出来的段落顺序是乱的），
+    早先版本用 `max(ct, cursor+1)` 兜底，结果所有消息被压成一秒一条、挤在最后一天。
+    现在：保留每条自己的时间；只有真正没时间的才按上一条 +30 秒补；
+    最后按时间稳定排序后再写，微信按 sort_seq 展示，顺序自然是对的。
+    """
     messages = draft.get("messages") or []
     base = int(start_time) if start_time else None
     if base is None:
         first = next((m.get("create_time") for m in messages if m.get("create_time")), None)
         base = int(first) if first else int(time.time())
-    items = []
-    cursor = base
-    for index, msg in enumerate(messages):
+
+    prepared: list[tuple[int, int, dict[str, Any]]] = []
+    last_known = base
+    for order, msg in enumerate(messages):
         ct = msg.get("create_time")
         try:
             ct = int(ct) if ct else None
         except (TypeError, ValueError):
             ct = None
         if ct is None:
-            ct = cursor + 30
-        # 保证时间单调递增：草稿前半段没有时间时不能往回调
-        ct = max(int(ct), cursor + 1)
-        cursor = ct
+            ct = last_known + 30
+        last_known = max(last_known, ct) if ct >= last_known else last_known
+        prepared.append((ct, order, msg))
+
+    # 按时间排序（同一时间保持原顺序）
+    prepared.sort(key=lambda item: (item[0], item[1]))
+
+    items = []
+    for index, (ct, _order, msg) in enumerate(prepared, start=1):
         items.append(
             {
-                "index": index + 1,
+                "index": index,
                 "sender": msg.get("sender") or "me",
                 "type": msg.get("type") or "text",
                 "content": msg.get("content") or "",
-                "create_time": ct,
+                "create_time": int(ct),
             }
         )
     return items
