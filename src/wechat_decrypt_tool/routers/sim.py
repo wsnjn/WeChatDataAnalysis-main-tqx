@@ -379,7 +379,7 @@ async def sim_import_job(draft_id: str, payload: DraftImportPayload):
                 status="done",
                 written=int(result.get("written") or 0),
                 done=len(items),
-                result={"skipped": len(result.get("skipped") or []), "stopped": bool(result.get("stopped"))},
+                result={"skipped": len(result.get("skipped") or []), "stopped": bool(result.get("stopped")), "image_problems": result.get("image_problems") or []},
             )
         except Exception as exc:  # noqa: BLE001
             logger.exception("[sim] 后台导入失败")

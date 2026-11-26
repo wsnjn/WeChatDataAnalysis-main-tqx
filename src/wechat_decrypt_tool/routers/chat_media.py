@@ -2630,6 +2630,19 @@ async def download_chat_emoji(req: EmojiDownloadRequest):
     }
 
 
+@router.get("/api/chat/media/images/verify", summary="逐条校验会话里所有图片能否显示")
+async def verify_chat_images(account: Optional[str] = None, username: str = ""):
+    from .. import wechat_db_write as wdb
+
+    if not username:
+        raise HTTPException(status_code=400, detail="username 不能为空")
+    try:
+        return await asyncio.to_thread(wdb.verify_chat_images, account, username)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("[chat.media] 图片校验失败: %s", exc)
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
 @router.get("/api/chat/media/image", summary="获取图片消息资源")
 async def get_chat_image(
     request: Request,

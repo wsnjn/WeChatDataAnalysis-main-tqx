@@ -491,6 +491,18 @@ def execute_plan(
             skipped.append({"type": item["type"], "reason": str(exc)[:160]})
             logger.warning("[agent] 跳过缺少素材的条目 type=%s: %s", item["type"], exc)
         picked_now = media_sources.get(id(item))
+        # 图片源必须同时有主图和缩略图，缺一个写进去必然显示异常 → 直接跳过
+        if picked_now and item["type"] == "image":
+            try:
+                _files = wdb._image_files_by_index(
+                    account, str(picked_now.get("table") or ""), int(picked_now.get("local_id") or 0), work_dir
+                )
+            except Exception:  # noqa: BLE001
+                _files = {}
+            if not (_files.get(131073) and _files.get(262145)):
+                skip_ids.add(id(item))
+                skipped.append({"type": "image", "reason": "源图缺主图或缩略图，放进去也显示不出来"})
+                picked_now = None
         if picked_now:
             used_sources.add((str(picked_now.get("table")), int(picked_now.get("local_id") or 0)))
 
@@ -584,6 +596,19 @@ def execute_plan(
         except Exception as exc:  # noqa: BLE001
             logger.warning("[agent] 图片 hardlink 登记失败：%s", exc)
 
+    # 逐条自检：图片要能显示必须五项全过，不合格的明确报出来
+    image_problems: list[dict[str, Any]] = []
+    for _lid in image_local_ids:
+        try:
+            _check = wdb.verify_image_message(account, username, _lid)
+        except Exception as exc:  # noqa: BLE001
+            image_problems.append({"local_id": _lid, "problems": [f"校验异常：{str(exc)[:60]}"]})
+            continue
+        if not _check.get("ok"):
+            image_problems.append({"local_id": _lid, "problems": _check.get("problems") or []})
+    if image_problems:
+        logger.warning("[agent] 图片自检不通过 %s 条：%s", len(image_problems), image_problems[:3])
+
     return {
         "ok": written >= len(items) - len(skipped),
         "written": written,
@@ -592,6 +617,7 @@ def execute_plan(
         "results": results,
         "skipped": skipped,
         "stopped": written < len(items) - len(skipped),
+        "image_problems": image_problems,
     }
 
 

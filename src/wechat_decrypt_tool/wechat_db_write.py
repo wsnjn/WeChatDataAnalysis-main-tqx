@@ -2312,6 +2312,133 @@ def sync_session_summary(account, chat: str) -> dict[str, Any]:
     enc.unlink(missing_ok=True)
     return {"ok": True, "local_id": local_id, "type": base_type, "summary": summary}
 
+def verify_chat_images(account, chat: str) -> dict:
+    """把一个会话里所有图片消息逐条过一遍五项检查。"""
+    name, db_path, key_hex = _account_db(account)
+    db_path = Path(db_path)
+    table = _chat_table_for(str(chat))
+    work = backup_root_for(name) / "_work"
+    work.mkdir(parents=True, exist_ok=True)
+    plain = work / "_vlist.db"
+    decrypt_db(db_path, key_hex, plain)
+    con = sqlite3.connect(str(plain))
+    try:
+        ids = [int(r[0]) for r in con.execute(
+            f'select local_id from "{table}" where local_type=3 order by local_id')]
+    finally:
+        con.close()
+        plain.unlink(missing_ok=True)
+
+    results = []
+    problems = 0
+    for lid in ids:
+        try:
+            check = verify_image_message(account, chat, lid)
+        except Exception as exc:  # noqa: BLE001
+            check = {"ok": False, "problems": [f"校验异常：{str(exc)[:60]}"], "detail": {"local_id": lid}}
+        if not check.get("ok"):
+            problems += 1
+        results.append(check)
+    return {
+        "status": "success",
+        "username": chat,
+        "total": len(ids),
+        "ok": len(ids) - problems,
+        "problems": problems,
+        "items": results,
+    }
+
+def verify_image_message(account, chat: str, local_id: int) -> dict[str, Any]:
+    """逐条校验一张图片消息能否在微信里显示（五项硬条件）。
+
+    返回 {"ok": bool, "problems": [..], "detail": {...}}。
+    慢（要解缩略图），只用于导入后自检或人工排查。
+    """
+    from .media_helpers import _read_and_maybe_decrypt_media
+
+    name, db_path, key_hex = _account_db(account)
+    db_path = Path(db_path)
+    table = _chat_table_for(str(chat))
+    work = backup_root_for(name) / "_work"
+    work.mkdir(parents=True, exist_ok=True)
+    plain = work / "_vimg.db"
+    decrypt_db(db_path, key_hex, plain)
+    con = sqlite3.connect(str(plain))
+    try:
+        row = con.execute(
+            f'select create_time, packed_info_data, message_content, WCDB_CT_message_content '
+            f'from "{table}" where local_id=?',
+            (int(local_id),),
+        ).fetchone()
+    finally:
+        con.close()
+        plain.unlink(missing_ok=True)
+    if not row:
+        return {"ok": False, "problems": ["消息不存在"], "detail": {}}
+
+    ts = int(row[0] or 0)
+    packed = bytes(row[1] or b"")
+    content = row[2]
+    if isinstance(content, str):
+        content = content.encode("utf-8", "ignore")
+    ctype = int(row[3] or 0)
+    text = _payload_text(content, ctype) or ""
+    month = time.strftime("%Y-%m", time.localtime(ts))
+    base = db_path.parent.parent.parent / "msg" / "attach" / hashlib.md5(str(chat).encode()).hexdigest() / month / "Img"
+
+    problems: list[str] = []
+    idx = packed.find(b"\x1a")
+    f3 = ""
+    while idx >= 0:
+        pos, shift, length = idx + 1, 0, 0
+        while pos < len(packed):
+            byte = packed[pos]
+            length |= (byte & 0x7F) << shift
+            pos += 1
+            if not byte & 0x80:
+                break
+            shift += 7
+        chunk = packed[pos:pos + length]
+        if chunk.startswith(b'" '):
+            f3 = chunk[2:].decode("utf-8", "ignore")
+            break
+        idx = packed.find(b"\x1a", idx + 1)
+
+    if not f3:
+        problems.append("packed_info 没有 field3")
+    main = base / f"{f3}.dat" if f3 else None
+    thumb = base / f"{f3}_t.dat" if f3 else None
+    if main is None or not main.is_file():
+        problems.append(f"主图文件不存在（{month}）")
+    if thumb is None or not thumb.is_file():
+        problems.append("缩略图 _t.dat 不存在")
+
+    m = re.search(r'length="(\d+)"', text)
+    want_len = int(m.group(1)) if m else -1
+    got_len = -1
+    if thumb is not None and thumb.is_file():
+        try:
+            data, _mt = _read_and_maybe_decrypt_media(thumb, account_dir=db_path.parent.parent.parent, weixin_root=db_path.parent.parent.parent)
+            got_len = len(data)
+        except Exception as exc:  # noqa: BLE001
+            problems.append(f"缩略图解不开：{str(exc)[:40]}")
+    if want_len > 0 and got_len > 0 and want_len != got_len:
+        problems.append(f"length({want_len}) != 缩略图解码({got_len})")
+
+    is_zstd = content[:4] == b"\x28\xb5\x2f\xfd"
+    if (ctype == 4) != is_zstd:
+        problems.append("CT 与内容不匹配")
+
+    md5_match = _MEDIA_MD5_IN_PAYLOAD.search(text)
+    md5 = md5_match.group(1).lower() if md5_match else ""
+    if not md5:
+        problems.append("载荷没有 md5")
+    return {
+        "ok": not problems,
+        "problems": problems,
+        "detail": {"local_id": int(local_id), "month": month, "file": f3, "length": want_len, "thumb_len": got_len, "md5": md5},
+    }
+
 def register_images_bulk(account, chat: str, local_ids: list[int]) -> dict[str, Any]:
     """一次事务里登记多条图片的 hardlink。
 
