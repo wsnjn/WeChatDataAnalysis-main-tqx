@@ -609,6 +609,18 @@ export const useApi = () => {
     })
   }
 
+  const aiRewriteSimDraft = async (draftId, data = {}) => {
+    return await request(`/sim/drafts/${encodeURIComponent(draftId)}/ai_rewrite`, {
+      method: 'POST',
+      body: {
+        batch_size: data.batch_size || 40,
+        max_lines: data.max_lines || 1500,
+        only_garbled: !!data.only_garbled,
+        dry_run: !!data.dry_run
+      }
+    })
+  }
+
   const importSimDraft = async (draftId, data = {}) => {
     return await request(`/sim/drafts/${encodeURIComponent(draftId)}/import`, {
       method: 'POST',
@@ -1546,6 +1558,7 @@ export const useApi = () => {
     deleteSimDraft,
     parseSimDraft,
     normalizeSimDraft,
+    aiRewriteSimDraft,
     importSimDraft,
     editBackups,
     editRollback,

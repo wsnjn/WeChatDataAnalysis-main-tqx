@@ -153,8 +153,23 @@ const saveDraft = async () => {
   }
 }
 
-const normalizeTexts = async (scope: 'all' | 'garbled' = 'all') => {
+const aiRewrite = async () => {
   if (!activeId.value) return
+  const ok = window.confirm('用 AI 按上下文重写读不通的句子？\n\n· 只改明显乱码的行，读得通的原样保留\n· 会分批发给模型，1454 条约需 2 分钟\n· 改写后建议先浏览一遍再导入')
+  if (!ok) return
+  busy.value = 'AI 重写中（几分钟）'
+  try {
+    const res = await api.aiRewriteSimDraft(activeId.value, { batch_size: 40, max_lines: 1500 })
+    if (res?.draft) draft.value = res.draft
+    message.value = `AI 改写了 ${res?.changed ?? 0} 条`
+  } catch (e: any) {
+    error.value = e?.message || 'AI 重写失败'
+  } finally {
+    busy.value = ''
+  }
+}
+
+const normalizeTexts = async (scope: 'all' | 'garbled' = 'all') => {  if (!activeId.value) return
   busy.value = scope === 'garbled' ? '修乱码中' : '修正错别字/繁体中'
   try {
     const preview = await api.normalizeSimDraft(activeId.value, { scope, dry_run: true })
@@ -319,6 +334,9 @@ onMounted(async () => {
           </button>
           <button class="sim-btn" :disabled="!draft || !!busy" title="只处理疑似 OCR 乱码的行" @click="normalizeTexts('garbled')">
             只修乱码
+          </button>
+          <button class="sim-btn" :disabled="!draft || !!busy" title="用 AI 按上下文重写读不通的句子" @click="aiRewrite">
+            AI 重写乱码
           </button>
         </div>
 

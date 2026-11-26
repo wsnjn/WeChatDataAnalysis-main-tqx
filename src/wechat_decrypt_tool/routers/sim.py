@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
+import re
 from typing import Any, Optional
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
-from .. import ai_agent, sim_chat, sim_text_fix as text_fix, wechat_db_write as wdb
+from .. import ai_agent, ai_service, sim_chat, sim_text_fix as text_fix, wechat_db_write as wdb
 from ..path_fix import PathFixRoute
 
 logger = logging.getLogger(__name__)
@@ -36,6 +38,136 @@ class DraftParsePayload(BaseModel):
 class DraftNormalizePayload(BaseModel):
     scope: str = Field("all", description="all=全部消息；garbled=只修疑似 OCR 乱码的行")
     dry_run: bool = Field(False, description="true=只返回会改哪些，不落盘")
+
+
+class DraftAiRewritePayload(BaseModel):
+    batch_size: int = Field(30, description="每批送给模型多少条")
+    max_lines: int = Field(300, description="本次最多处理多少条")
+    only_garbled: bool = Field(False, description="true=只送疑似乱码的行")
+    dry_run: bool = Field(False, description="true=只预览改写结果，不落盘")
+
+
+REWRITE_SYSTEM = """你是中文编辑，负责修复直播运营和主播之间的微信聊天记录里被 OCR 弄坏的字句。
+
+规则：
+1. 只修「明显读不通」的：错字、缺字、串行、多出来的符号、把词拆开的空格。
+2. 读得通的句子**原样返回**，一个字都不要改，包括口语、错别字、标点习惯。
+3. 不能改变说话人的意思、立场、话题；不能扩写、不能加内容、不能变长很多。
+4. 保持口语，短句，不要书面语。
+5. 行业词按这些写法：PK、连线、连麦、上票、音浪、榜单、粉丝团、段位、无上限、暴击卡、
+   开播、下播、封面、标题、歌单、公会对赌、违规、限流、嘉年华、展馆、房管。
+6. 实在推不出原意的，把原句原样返回，不要编。
+7. 只输出改写后的那一句，不要带「我：」「对方：」前缀，不要加引号、不要复制上下文里的其他行。
+
+输出：只输出 JSON 数组，形如 [{"i":1,"t":"修改后的句子"}]，不要解释、不要代码块。"""
+
+
+@router.post("/api/sim/drafts/{draft_id}/ai_rewrite", summary="用 AI 按上下文重写乱码行")
+async def sim_ai_rewrite(draft_id: str, payload: DraftAiRewritePayload):
+    try:
+        draft = await asyncio.to_thread(sim_chat.load_draft, draft_id)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail={"code": "not_found", "message": str(exc)}) from exc
+
+    messages = draft.get("messages") or []
+    targets: list[int] = []
+    for index, msg in enumerate(messages):
+        if str(msg.get("type") or "text") != "text":
+            continue
+        content = str(msg.get("content") or "").strip()
+        if len(content) < 4:
+            continue
+        if payload.only_garbled and not text_fix.looks_garbled(content):
+            continue
+        targets.append(index)
+        if len(targets) >= max(1, int(payload.max_lines)):
+            break
+    if not targets:
+        return {"status": "success", "changed": 0, "note": "没有需要处理的消息"}
+
+    def _context_lines(index: int) -> list[str]:
+        out = []
+        for offset in (-2, -1, 0, 1, 2):
+            j = index + offset
+            if 0 <= j < len(messages):
+                msg = messages[j]
+                who = "我" if str(msg.get("sender")) == "me" else "对方"
+                mark = " ← 待修" if offset == 0 else ""
+                out.append(f"{who}：{msg.get('content')}{mark}")
+        return out
+
+    batch_size = max(5, min(60, int(payload.batch_size)))
+    changed_samples: list[dict[str, Any]] = []
+    total_changed = 0
+
+    for start in range(0, len(targets), batch_size):
+        chunk = targets[start:start + batch_size]
+        blocks = []
+        for order, index in enumerate(chunk, start=1):
+            blocks.append(f"[{order}]\n" + "\n".join(_context_lines(index)))
+        prompt = (
+            f"下面是 {len(chunk)} 段聊天片段，每段第 3 行是「← 待修」的那句。\n"
+            "请按规则修好它，并按编号返回。\n\n" + "\n\n".join(blocks)
+        )
+        try:
+            resp = await ai_service.chat(
+                [
+                    {"role": "system", "content": REWRITE_SYSTEM},
+                    {"role": "user", "content": prompt},
+                ],
+                temperature=0.2,
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[sim] AI 改写失败（第 %s 批）：%s", start // batch_size + 1, exc)
+            break
+
+        raw = str(resp.get("reply") or resp.get("content") or "")
+        rows: list[Any] = []
+
+        def _parse_rows(text: str) -> list[Any]:
+            body = text.strip()
+            body = re.sub(r"^```[a-zA-Z]*\s*", "", body)
+            body = re.sub(r"\s*```$", "", body).strip()
+            try:
+                data = json.loads(body)
+            except Exception:  # noqa: BLE001
+                try:
+                    data = ai_agent._extract_json(text)
+                except Exception:  # noqa: BLE001
+                    return []
+            if isinstance(data, dict):
+                data = data.get("items") or data.get("messages") or data.get("data") or []
+            return data if isinstance(data, list) else []
+
+        rows = _parse_rows(raw)
+        by_index = {int(r.get("i")): str(r.get("t") or "").strip() for r in rows if isinstance(r, dict) and r.get("i")}
+        for order, index in enumerate(chunk, start=1):
+            new_text = by_index.get(order)
+            if not new_text:
+                continue
+            # 模型偶尔会把上下文里的「我：」「对方：」前缀带回来，去掉
+            new_text = re.sub(r"^(?:我|对方|主播)\s*[：:]\s*", "", new_text).strip()
+            old_text = str(messages[index].get("content") or "").strip()
+            if new_text == old_text:
+                continue
+            total_changed += 1
+            if len(changed_samples) < 20:
+                changed_samples.append({"before": old_text, "after": new_text})
+            if not payload.dry_run:
+                messages[index]["content"] = new_text
+
+    if total_changed and not payload.dry_run:
+        draft["messages"] = messages
+        draft = await asyncio.to_thread(sim_chat.save_draft, draft)
+
+    return {
+        "status": "success",
+        "candidates": len(targets),
+        "changed": total_changed,
+        "dry_run": bool(payload.dry_run),
+        "samples": changed_samples,
+        "draft": draft if not payload.dry_run else None,
+    }
 
 
 class DraftImportPayload(BaseModel):
