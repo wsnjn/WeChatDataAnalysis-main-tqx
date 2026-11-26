@@ -561,6 +561,12 @@ def execute_plan(
             results.append({"batch": index, "ok": False, "error": str(exc)[:300]})
             break
 
+    # 会话预览对齐到真实最后一条（追加+克隆混合写时容易停在中间）
+    try:
+        wdb.sync_session_summary(account, username)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("[agent] 会话预览同步失败：%s", exc)
+
     # 图片 hardlink 一次性登记：不登记微信就按 md5 找不到文件（App 有、微信空白）
     if image_local_ids:
         try:

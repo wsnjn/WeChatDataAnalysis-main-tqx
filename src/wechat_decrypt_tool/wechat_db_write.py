@@ -2250,6 +2250,68 @@ def _image_files_by_index(account, chat: str, local_id: int, work_dir: Path) -> 
     return found
 
 
+def sync_session_summary(account, chat: str) -> dict[str, Any]:
+    """把 SessionTable 的「最后一条」对齐到消息表真实的最大 local_id。
+
+    追加/克隆混合写入时，会话预览可能停在中间某条（实测 277 条消息、预览停在 275），
+    表现是会话列表显示的不是最新一条。
+    """
+    name, db_path, key_hex = _account_db(account)
+    db_path = Path(db_path)
+    table = _chat_table_for(str(chat))
+    work = backup_root_for(name) / "_work"
+    work.mkdir(parents=True, exist_ok=True)
+    plain = work / "_sess_sync.db"
+    enc = work / "_sess_sync.enc.db"
+    session_db = _session_db_path(db_path)
+    if not session_db.is_file():
+        return {"ok": False, "reason": "没有 session.db"}
+
+    msg_plain = work / "_sess_msg.db"
+    decrypt_db(db_path, key_hex, msg_plain)
+    mcon = sqlite3.connect(str(msg_plain))
+    try:
+        if not _table_columns(mcon, table):
+            return {"ok": False, "reason": "没有消息表"}
+        last = mcon.execute(
+            f'select local_id, create_time, local_type, real_sender_id from "{table}" '
+            "order by sort_seq desc limit 1"
+        ).fetchone()
+    finally:
+        mcon.close()
+        msg_plain.unlink(missing_ok=True)
+    if not last:
+        return {"ok": False, "reason": "没有消息"}
+
+    local_id, ts, local_type, sender_id = int(last[0]), int(last[1]), int(last[2]), int(last[3] or 0)
+    base_type = local_type & 0xFFFFFFFF
+    summary = {1: "", 3: "[图片]", 34: "[语音]", 43: "[视频]", 47: "[动画表情]", 50: "[通话]"}.get(base_type, f"[消息 {base_type}]")
+
+    info = decrypt_db(session_db, key_hex, plain)
+    con = sqlite3.connect(str(plain))
+    try:
+        row = con.execute("select 1 from SessionTable where username=?", (chat,)).fetchone()
+        if row is None:
+            con.execute("insert into SessionTable(username, type) values (?, 0)", (chat,))
+        con.execute(
+            "update SessionTable set last_timestamp=?, sort_timestamp=?, last_msg_locald_id=?, "
+            "last_msg_type=?, last_msg_sub_type=0, summary=?, last_msg_sender=?, last_sender_display_name='' "
+            "where username=?",
+            (ts, ts, local_id, base_type, summary, _account_db(account)[0], chat),
+        )
+        con.commit()
+    finally:
+        con.close()
+    if compact_plain(plain) != "ok":
+        raise RuntimeError("session 整理失败")
+    encrypt_db(plain, key_hex, bytes.fromhex(info["salt"]), enc)
+    _release_native_core()
+    _probe_unlocked(session_db.parent, session_db.name)
+    install_db(enc, session_db)
+    plain.unlink(missing_ok=True)
+    enc.unlink(missing_ok=True)
+    return {"ok": True, "local_id": local_id, "type": base_type, "summary": summary}
+
 def register_images_bulk(account, chat: str, local_ids: list[int]) -> dict[str, Any]:
     """一次事务里登记多条图片的 hardlink。
 
