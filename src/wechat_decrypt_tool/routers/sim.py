@@ -6,6 +6,9 @@ import asyncio
 import json
 import logging
 import re
+import secrets
+import threading
+import time
 from typing import Any, Optional
 
 from fastapi import APIRouter, HTTPException
@@ -299,6 +302,116 @@ async def sim_normalize_draft(draft_id: str, payload: DraftNormalizePayload):
         "samples": changed[:20],
         "draft": draft if not payload.dry_run else None,
     }
+
+
+
+# ---------------------------------------------------------------- 后台导入任务
+_IMPORT_JOBS: dict[str, dict[str, Any]] = {}
+_IMPORT_LOCK = threading.Lock()
+_IMPORT_EXE: dict[str, str] = {}
+
+
+def _job_update(job_id: str, **kwargs: Any) -> None:
+    with _IMPORT_LOCK:
+        job = _IMPORT_JOBS.get(job_id)
+        if job is not None:
+            job.update(kwargs)
+            job["updated_at"] = int(time.time())
+
+
+def _run_then_launch(job_id: str, runner) -> None:
+    try:
+        runner()
+    finally:
+        exe = str(_IMPORT_EXE.get("exe") or "")
+        if exe:
+            try:
+                wdb.launch_wechat(exe)
+            except Exception:  # noqa: BLE001
+                logger.warning("[sim] 导入后重启微信失败")
+        _job_update(job_id, finished_at=int(time.time()))
+
+
+@router.post("/api/sim/drafts/{draft_id}/import_job", summary="后台导入（长草稿也不会超时）")
+async def sim_import_job(draft_id: str, payload: DraftImportPayload):
+    if not payload.confirm:
+        raise HTTPException(status_code=400, detail={"code": "need_confirm", "message": "需要 confirm=true"})
+    try:
+        draft = await asyncio.to_thread(sim_chat.load_draft, draft_id)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail={"code": "not_found", "message": str(exc)}) from exc
+
+    items = sim_chat.to_plan_items(draft, start_time=payload.start_time)
+    if not items:
+        raise HTTPException(status_code=400, detail={"code": "empty_draft", "message": "草稿里没有消息"})
+
+    job_id = f"imp-{int(time.time())}-{secrets.token_hex(3)}"
+    mode = "replace" if str(payload.mode or "").strip().lower() == "replace" else "append"
+    with _IMPORT_LOCK:
+        _IMPORT_JOBS[job_id] = {
+            "id": job_id,
+            "draft_id": draft_id,
+            "username": payload.username,
+            "mode": mode,
+            "status": "running",
+            "total": len(items),
+            "done": 0,
+            "written": 0,
+            "error": "",
+            "started_at": int(time.time()),
+            "updated_at": int(time.time()),
+        }
+
+    def _progress(done: int, total: int, note: str) -> None:
+        _job_update(job_id, done=max(0, min(int(done), int(total))), total=int(total), note=note)
+
+    def _run() -> None:
+        try:
+            if mode == "replace":
+                _job_update(job_id, status="clearing")
+                wdb.clear_chat(payload.account, payload.username, confirm=True)
+                _job_update(job_id, status="running")
+            result = ai_agent.execute_plan(
+                payload.account, payload.username, items, confirm=True, progress=_progress
+            )
+            _job_update(
+                job_id,
+                status="done",
+                written=int(result.get("written") or 0),
+                done=len(items),
+                result={"skipped": len(result.get("skipped") or []), "stopped": bool(result.get("stopped"))},
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("[sim] 后台导入失败")
+            _job_update(job_id, status="failed", error=str(exc)[:300])
+
+    loop = asyncio.get_running_loop()
+    if payload.restart_wechat:
+        try:
+            _IMPORT_EXE["exe"] = wdb.wechat_exe_path() or ""
+            _job_update(job_id, status="closing_wechat")
+            await asyncio.to_thread(wdb.close_wechat)
+        except Exception as exc:  # noqa: BLE001
+            _job_update(job_id, status="failed", error=f"关闭微信失败：{exc}")
+            return {"status": "success", "job_id": job_id, "total": len(items), "mode": mode}
+        _job_update(job_id, status="running")
+        loop.run_in_executor(None, _run_then_launch, job_id, _run)
+    else:
+        loop.run_in_executor(None, _run)
+
+    return {"status": "success", "job_id": job_id, "total": len(items), "mode": mode}
+
+
+@router.get("/api/sim/imports/{job_id}", summary="查询后台导入进度")
+async def sim_import_status(job_id: str):
+    with _IMPORT_LOCK:
+        job = dict(_IMPORT_JOBS.get(job_id) or {})
+    if not job:
+        raise HTTPException(status_code=404, detail={"code": "not_found", "message": "任务不存在"})
+    total = int(job.get("total") or 0)
+    done = int(job.get("done") or 0)
+    job["percent"] = int(done * 100 / total) if total else 0
+    return {"status": "success", "job": job}
 
 
 @router.post("/api/sim/drafts/{draft_id}/import", summary="把草稿导入到一个真实好友会话")

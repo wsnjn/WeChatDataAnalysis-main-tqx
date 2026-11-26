@@ -17,7 +17,7 @@ import json
 import os
 import re
 import time
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 import httpx
 
@@ -400,6 +400,7 @@ def execute_plan(
     items: list[dict[str, Any]],
     *,
     confirm: bool,
+    progress: "Optional[Callable[[int, int, str], None]]" = None,
 ) -> dict[str, Any]:
     """按方案写入。连续文本合并成一次写库（一次备份），媒体逐条克隆。"""
     if not confirm:
@@ -494,8 +495,16 @@ def execute_plan(
             used_sources.add((str(picked_now.get("table")), int(picked_now.get("local_id") or 0)))
 
     image_local_ids: list[int] = []
+    total_items = len(items)
+    done_items = 0
     index = 0
     for raw_run in _split_runs(normalized):
+        if progress is not None:
+            try:
+                progress(done_items, total_items, "writing")
+            except Exception:  # noqa: BLE001
+                pass
+        done_items += len(raw_run)
         run = [entry for entry in raw_run if id(entry) not in skip_ids]
         if not run:
             continue

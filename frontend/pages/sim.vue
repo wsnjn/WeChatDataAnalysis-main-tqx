@@ -302,6 +302,8 @@ const loadContacts = async () => {
   }
 }
 
+const importProgress = ref<any>(null)
+
 const doImport = async () => {
   if (!activeId.value || !targetUsername.value) return
   const count = draft.value?.messages?.length || 0
@@ -312,16 +314,43 @@ const doImport = async () => {
   if (!window.confirm(tip)) return
   busy.value = replace ? '清空并写入中（自动退微信）' : '导入中（自动退微信）'
   importResult.value = null
+  importProgress.value = { percent: 0, status: 'starting', done: 0, total: count }
   try {
-    const data = await api.importSimDraft(activeId.value, {
+    const started = await api.importSimDraftJob(activeId.value, {
       account: chatAccounts.selectedAccount,
       username: targetUsername.value,
       mode: importMode.value,
       confirm: true,
       restart_wechat: restartWechat.value
     })
-    importResult.value = data
-    message.value = `已写入 ${data?.written ?? 0} / ${data?.attempted ?? 0} 条`
+    const jobId = started?.job_id
+    if (!jobId) throw new Error('没有拿到任务 id')
+
+    // 轮询进度：1500 条要 10 分钟左右，不能让前端干等超时
+    for (let i = 0; i < 1500; i += 1) {
+      await new Promise((r) => setTimeout(r, 2000))
+      const res = await api.getSimImportJob(jobId)
+      const job = res?.job || {}
+      importProgress.value = {
+        percent: Number(job.percent || 0),
+        status: String(job.status || 'running'),
+        done: Number(job.done || 0),
+        total: Number(job.total || count),
+        error: String(job.error || '')
+      }
+      if (job.status === 'done' || job.status === 'failed') {
+        const skippedCount = Number(job.result?.skipped || 0)
+        importResult.value = {
+          written: job.written ?? 0,
+          attempted: job.total ?? count,
+          skipped: skippedCount ? new Array(skippedCount) : [],
+          auto_steps: []
+        }
+        if (job.status === 'done') message.value = `已写入 ${job.written ?? 0} / ${job.total ?? count} 条`
+        else error.value = job.error || '导入失败'
+        break
+      }
+    }
   } catch (e: any) {
     error.value = e?.message || '导入失败'
   } finally {
@@ -523,6 +552,13 @@ onMounted(async () => {
           <button class="sim-btn sim-btn--primary" :disabled="!canImport" @click="doImport">
             {{ importMode === 'replace' ? '清空并导入' : '导入' }} {{ draft?.messages?.length || 0 }} 条
           </button>
+          <div v-if="importProgress" class="sim-progress">
+            <div class="sim-progress-bar"><span :style="{ width: importProgress.percent + '%' }"></span></div>
+            <div class="sim-progress-text">
+              {{ importProgress.status === 'clearing' ? '清空中' : (importProgress.status === 'closing_wechat' ? '关闭微信中' : '写入中') }}
+              {{ importProgress.done }} / {{ importProgress.total }}（{{ importProgress.percent }}%）
+            </div>
+          </div>
           <div v-if="importResult" class="sim-result">
             <div>写入 {{ importResult.written ?? 0 }} / {{ importResult.attempted ?? 0 }}</div>
             <div v-if="importResult.cleared" class="sim-result-step">
@@ -594,4 +630,8 @@ onMounted(async () => {
 .sim-modes { display: flex; flex-direction: column; gap: 4px; padding-top: 6px; border-top: 1px dashed #e5e7eb; }
 .sim-result { font-size: 11px; color: #374151; background: #f9fafb; border-radius: 6px; padding: 6px; display: flex; flex-direction: column; gap: 2px; }
 .sim-result-step { color: #6b7280; }
+.sim-progress { display: flex; flex-direction: column; gap: 4px; }
+.sim-progress-bar { height: 6px; background: #e5e7eb; border-radius: 999px; overflow: hidden; }
+.sim-progress-bar span { display: block; height: 100%; background: #2563eb; transition: width .3s; }
+.sim-progress-text { font-size: 11px; color: #4b5563; }
 </style>

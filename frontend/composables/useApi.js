@@ -609,6 +609,21 @@ export const useApi = () => {
     })
   }
 
+  const importSimDraftJob = async (draftId, data = {}) => {
+    return await request(`/sim/drafts/${encodeURIComponent(draftId)}/import_job`, {
+      method: 'POST',
+      body: {
+        account: data.account,
+        username: data.username,
+        start_time: data.start_time || null,
+        mode: data.mode === 'replace' ? 'replace' : 'append',
+        confirm: !!data.confirm,
+        restart_wechat: data.restart_wechat !== false
+      }
+    })
+  }
+
+  const getSimImportJob = async (jobId) => await request(`/sim/imports/${encodeURIComponent(jobId)}`)
   const fillMediaSimDraft = async (draftId, data = {}) => {
     return await request(`/sim/drafts/${encodeURIComponent(draftId)}/fill_media`, {
       method: 'POST',
@@ -1570,6 +1585,8 @@ export const useApi = () => {
     normalizeSimDraft,
     aiRewriteSimDraft,
     fillMediaSimDraft,
+    importSimDraftJob,
+    getSimImportJob,
     importSimDraft,
     editBackups,
     editRollback,
