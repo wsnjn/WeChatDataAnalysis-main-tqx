@@ -704,6 +704,31 @@ def run_with_wechat_closed(fn, *args, restart: bool = True, **kwargs) -> dict[st
     return result
 
 
+_AUTO_CLOSE_BUDGET = {"count": 0}
+
+
+def _ensure_quiet_for_write(action: str = "写入") -> None:
+    """写库前确保微信是关的；发现它又被打开了就再关一次（有次数上限）。
+
+    长任务（批量导入几十上百条消息）要跑十几分钟，期间用户或系统可能把微信重新
+    打开。以前这里直接抛错，导致「导入一半就停，后面几十张图全被跳过」。
+    """
+    pids = _wechat_pids()
+    if not pids:
+        return
+    if _AUTO_CLOSE_BUDGET["count"] >= 8:
+        raise EditBlocked(
+            f"微信被反复打开（已自动关闭 8 次，PID {pids}），请手动彻底退出后重试。"
+        )
+    _AUTO_CLOSE_BUDGET["count"] += 1
+    logger.warning("[write] %s 前发现微信又被打开（%s 个进程），自动再关一次（第 %s 次）",
+                   action, len(pids), _AUTO_CLOSE_BUDGET["count"])
+    _ensure_wechat_closed()
+    left = _wechat_pids()
+    if left:
+        raise EditBlocked(f"微信正在运行（PID {left}），请先完全退出微信再{action}。")
+
+
 def _ensure_wechat_closed(timeout: int = 20) -> None:
     """写入前自动退出微信（用户已授权），最多等 timeout 秒。"""
     pids = _wechat_pids()
@@ -1513,7 +1538,7 @@ def apply_edits(
         raise EditBlocked("缺少用户确认（confirm=true），已拒绝写入。")
     pids = _wechat_pids()
     if pids and not allow_wechat_running:
-        raise EditBlocked(f"微信正在运行（PID {pids}），请先完全退出微信再写入。")
+        _ensure_quiet_for_write("写入")
 
     name, db_path, key_hex = _account_db(account)
     normalized = normalize_edits(edits)
@@ -1916,7 +1941,7 @@ def send_text_message(
         raise EditBlocked("缺少用户确认（confirm=true），已拒绝写入。")
     pids = _wechat_pids()
     if pids:
-        raise EditBlocked(f"微信正在运行（PID {pids}），请先完全退出微信再写入。")
+        _ensure_quiet_for_write("写入")
 
     username = str(username or "").strip()
     if not username:
@@ -2420,6 +2445,9 @@ def verify_image_message(account, chat: str, local_id: int) -> dict[str, Any]:
         try:
             data, _mt = _read_and_maybe_decrypt_media(thumb, account_dir=db_path.parent.parent.parent, weixin_root=db_path.parent.parent.parent)
             got_len = len(data)
+            # 微信只画「完整 JPEG」的缩略图：必须 FF D8 FF 开头、FF D9 结尾
+            if not (data[:3] == b"\xff\xd8\xff" and data[-2:] == b"\xff\xd9"):
+                problems.append("缩略图不是完整 JPEG（缺 FF D8 FF 头或 FF D9 尾）")
         except Exception as exc:  # noqa: BLE001
             problems.append(f"缩略图解不开：{str(exc)[:40]}")
     if want_len > 0 and got_len > 0 and want_len != got_len:
@@ -2533,6 +2561,136 @@ def register_images_bulk(account, chat: str, local_ids: list[int]) -> dict[str, 
     hp.unlink(missing_ok=True)
     he.unlink(missing_ok=True)
     return {"ok": True, "count": done}
+
+def rebuild_thumbnails(account, chat: str, local_ids: Optional[list[int]] = None,
+                       max_side: int = 240, quality: int = 82) -> dict[str, Any]:
+    """把图片消息的缩略图重建成完整 JPEG，并同步载荷里的 length / cdnthumblength。
+
+    微信只画「完整 JPEG」的缩略图：解出来必须 FF D8 FF 开头、FF D9 结尾。
+    主图可以是 WXAM/JPEG/PNG，但缩略图不行 —— 不完整就一律空白。
+    这里直接从主图解码，缩放到 max_side 再编码成 JPEG，用本机图片密钥重新打包成 .dat。
+    """
+    import io
+
+    from PIL import Image
+
+    from .media_helpers import _load_media_keys, _read_and_maybe_decrypt_media
+
+    name, db_path, key_hex = _account_db(account)
+    db_path = Path(db_path)
+    acc_dir = db_path.parent.parent.parent
+    table = _chat_table_for(str(chat))
+    chat_hash = hashlib.md5(str(chat).encode()).hexdigest()
+    work = backup_root_for(name) / "_work"
+    work.mkdir(parents=True, exist_ok=True)
+
+    keys = _load_media_keys(acc_dir) or {}
+    aes_key = str(keys.get("aes") or "")
+    xor_key = keys.get("xor")
+    if not aes_key or not isinstance(xor_key, int):
+        raise EditBlocked("缺少图片密钥，无法重建缩略图。")
+
+    from .image_library import _encrypt_dat
+
+    plain = work / "_thumb.db"
+    encrypted = work / "_thumb.enc.db"
+    info = decrypt_db(db_path, key_hex, plain)
+    con = sqlite3.connect(str(plain))
+    rebuilt = skipped = 0
+    details: list[dict[str, Any]] = []
+    try:
+        if local_ids:
+            placeholders = ",".join("?" for _ in local_ids)
+            rows = con.execute(
+                f'select local_id, create_time, packed_info_data from "{table}" '
+                f"where local_type=3 and local_id in ({placeholders})",
+                [int(x) for x in local_ids],
+            ).fetchall()
+        else:
+            rows = con.execute(
+                f'select local_id, create_time, packed_info_data from "{table}" where local_type=3'
+            ).fetchall()
+
+        for local_id, ts, packed in rows:
+            f3 = _field3_from_packed(bytes(packed or b""))
+            if not f3:
+                skipped += 1
+                continue
+            month = time.strftime("%Y-%m", time.localtime(int(ts)))
+            img_dir = acc_dir / "msg" / "attach" / chat_hash / month / "Img"
+            main = img_dir / f"{f3}.dat"
+            if not main.is_file():
+                skipped += 1
+                details.append({"local_id": int(local_id), "reason": "主图不存在"})
+                continue
+            try:
+                raw, _mime = _read_and_maybe_decrypt_media(main, account_dir=acc_dir, weixin_root=acc_dir)
+                im = Image.open(io.BytesIO(raw))
+                im.load()
+                im = im.convert("RGB")
+                im.thumbnail((max_side, max_side), Image.LANCZOS)
+                buf = io.BytesIO()
+                im.save(buf, "JPEG", quality=quality, optimize=True)
+                thumb_jpeg = buf.getvalue()
+            except Exception as exc:  # noqa: BLE001
+                skipped += 1
+                details.append({"local_id": int(local_id), "reason": f"主图解不开：{str(exc)[:40]}"})
+                continue
+            if not (thumb_jpeg[:3] == b"\xff\xd8\xff" and thumb_jpeg[-2:] == b"\xff\xd9"):
+                skipped += 1
+                continue
+            (img_dir / f"{f3}_t.dat").write_bytes(_encrypt_dat(thumb_jpeg, aes_key, int(xor_key)))
+
+            # 载荷里的 length / cdnthumblength 必须等于缩略图解码后的字节数
+            text = _payload_text(con.execute(
+                f'select message_content, WCDB_CT_message_content from "{table}" where local_id=?',
+                (int(local_id),),
+            ).fetchone()[0], 0) or ""
+            new_text = re.sub(r'cdnthumblength="\d+"', f'cdnthumblength="{len(thumb_jpeg)}"', text)
+            new_text = re.sub(r'\blength="\d+"', f'length="{len(thumb_jpeg)}"', new_text, count=1)
+            con.execute(
+                f'update "{table}" set message_content=?, WCDB_CT_message_content=0 where local_id=?',
+                (new_text, int(local_id)),
+            )
+            rebuilt += 1
+            details.append({"local_id": int(local_id), "thumb_bytes": len(thumb_jpeg)})
+        con.commit()
+    finally:
+        con.close()
+
+    if not rebuilt:
+        plain.unlink(missing_ok=True)
+        return {"ok": False, "rebuilt": 0, "skipped": skipped, "details": details[:10]}
+
+    compact_plain(plain)
+    encrypt_db(plain, key_hex, bytes.fromhex(info["salt"]), encrypted)
+    _release_native_core()
+    _probe_unlocked(db_path.parent, db_path.name)
+    install_db(encrypted, db_path)
+    plain.unlink(missing_ok=True)
+    encrypted.unlink(missing_ok=True)
+    return {"ok": True, "rebuilt": rebuilt, "skipped": skipped, "details": details[:10]}
+
+
+def _field3_from_packed(packed: bytes) -> str:
+    if not packed:
+        return ""
+    idx = packed.find(b"\x1a")
+    while idx >= 0:
+        pos, shift, length = idx + 1, 0, 0
+        while pos < len(packed):
+            byte = packed[pos]
+            length |= (byte & 0x7F) << shift
+            pos += 1
+            if not byte & 0x80:
+                break
+            shift += 7
+        chunk = packed[pos:pos + length]
+        if chunk.startswith(b'" '):
+            return chunk[2:].decode("utf-8", "ignore")
+        idx = packed.find(b"\x1a", idx + 1)
+    return ""
+
 
 def ensure_image_index(account, chat: str, local_id: int) -> dict[str, Any]:
     """按会话里这条图片消息，把 (md5, field3) 的 hardlink 补登记上。
@@ -2887,7 +3045,7 @@ def clone_message(
         raise EditBlocked("缺少用户确认（confirm=true），已拒绝写入。")
     pids = _wechat_pids()
     if pids:
-        raise EditBlocked(f"微信正在运行（PID {pids}），请先完全退出微信再写入。")
+        _ensure_quiet_for_write("写入")
     table = str(table or "").strip()
     if not _TABLE_RE.fullmatch(table):
         raise EditBlocked(f"表名不合法：{table or '<空>'}")
@@ -3344,7 +3502,7 @@ def clear_chat(account: Optional[str], username: str, *, confirm: bool) -> dict[
         raise EditBlocked("缺少用户确认（confirm=true），已拒绝清空。")
     pids = _wechat_pids()
     if pids:
-        raise EditBlocked(f"微信正在运行（PID {pids}），请先完全退出微信。")
+        _ensure_quiet_for_write("清空")
     chat_username = str(username or "").strip()
     if not chat_username:
         raise EditBlocked("会话 username 不能为空。")
@@ -3475,7 +3633,7 @@ def append_text_messages(
         raise EditBlocked("缺少用户确认（confirm=true），已拒绝写入。")
     pids = _wechat_pids()
     if pids:
-        raise EditBlocked(f"微信正在运行（PID {pids}），请先完全退出微信再写入。")
+        _ensure_quiet_for_write("写入")
     username = str(username or "").strip()
     if not username:
         raise EditBlocked("会话 username 不能为空。")

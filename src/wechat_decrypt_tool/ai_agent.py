@@ -466,6 +466,8 @@ def execute_plan(
             "reason": f"语音共 {purged_user_media} 条未写入：语音消息暂不支持",
         })
     skip_ids: set[int] = set()
+    # 每类素材记住最后一次成功的源：池子选不出时复用它，绝不因为选不到而丢消息
+    last_good_source: dict[str, dict[str, Any]] = {}
     used_sources: set[tuple[str, int]] = set()  # 已经用过的素材，避免重复
     # 这两类微信会在启动时清理（无法验证的媒体），写了也白写
     PURGED_TYPES = {"image", "voice"}
@@ -497,15 +499,24 @@ def execute_plan(
                     except wdb.EditBlocked:
                         # 素材数量少于消息条数时允许重复借用：宁可同一张图出现两次，
                         # 也不要把后面几十条图片整批跳过（之前就是这样丢图的）
-                        media_sources[id(item)] = media_library.pick_source(
-                            account, username, item["type"], exclude=set()
-                        )
+                        try:
+                            media_sources[id(item)] = media_library.pick_source(
+                                account, username, item["type"], exclude=set()
+                            )
+                        except wdb.EditBlocked:
+                            reuse = last_good_source.get(item["type"])
+                            if reuse is None:
+                                raise
+                            logger.info("[agent] 素材池取尽，复用上一次成功的 %s 源", item["type"])
+                            media_sources[id(item)] = reuse
         except Exception as exc:  # noqa: BLE001
             # 实在借不到：跳过这一条（不整批失败），写入其他条目并报告跳过项
             skip_ids.add(id(item))
             skipped.append({"type": item["type"], "reason": str(exc)[:160]})
             logger.warning("[agent] 跳过缺少素材的条目 type=%s: %s", item["type"], exc)
         picked_now = media_sources.get(id(item))
+        if picked_now:
+            last_good_source[item["type"]] = picked_now
         # 图片源必须同时有主图和缩略图，缺一个写进去必然显示异常 → 直接跳过
         # 注意：_image_files_by_index 的第一参是**会话 wxid**，不是 Msg_ 表名
         if picked_now and item["type"] == "image":
@@ -594,6 +605,8 @@ def execute_plan(
                             except Exception as dur_exc:  # noqa: BLE001
                                 results[-1]["call_duration_error"] = str(dur_exc)[:120]
                 except Exception as exc:  # noqa: BLE001
+                    logger.warning("[agent] 单条写库失败被跳过 type=%s sender=%s time=%s: %s",
+                                   item["type"], item["sender"], item["create_time"], str(exc)[:200])
                     skipped.append({"type": item["type"], "reason": str(exc)[:160]})
                     results.append({"batch": index, "ok": False, "type": item["type"],
                                     "error": str(exc)[:160], "skipped_item": True})
@@ -610,6 +623,15 @@ def execute_plan(
         wdb.sync_session_summary(account, username)
     except Exception as exc:  # noqa: BLE001
         logger.warning("[agent] 会话预览同步失败：%s", exc)
+
+    # 缩略图必须重建：源图的 _t.dat 有的本身就是坏的（末尾不是 FFD9），
+    # 直接复制过去微信不画（气泡空白）。这里统一从主图重新生成完整 JPEG。
+    if image_local_ids:
+        try:
+            thumb_res = wdb.rebuild_thumbnails(account, username, image_local_ids)
+            logger.info("[agent] 缩略图重建：%s 张（跳过 %s）", thumb_res.get("rebuilt"), thumb_res.get("skipped"))
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[agent] 缩略图重建失败：%s", exc)
 
     # 图片 hardlink 一次性登记：不登记微信就按 md5 找不到文件（App 有、微信空白）
     if image_local_ids:
