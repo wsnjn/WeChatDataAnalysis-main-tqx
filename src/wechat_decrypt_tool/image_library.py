@@ -147,11 +147,13 @@ def build_index(account: Optional[str] = None) -> dict[str, Any]:
         con = sqlite3.connect(str(plain))
         con.row_factory = sqlite3.Row
         tables = [r[0] for r in con.execute("select name from sqlite_master where type='table' and name like 'Msg_%'")]
+        _scope = _scope_chat()
+        scope_hit = 0
         for table in tables:
             chat = names.get(table, "")
-            _scope = _scope_chat()
             if _scope and chat != _scope:
                 continue
+            scope_hit += 1
             chat_dir = Path(attach) / __import__("hashlib").md5(chat.encode()).hexdigest() if chat else None
             try:
                 rows = con.execute(
@@ -205,6 +207,52 @@ def build_index(account: Optional[str] = None) -> dict[str, Any]:
                                     entry["size"] = max(entry["size"], os.path.getsize(os.path.join(root, f)))
                                 except OSError:
                                     pass
+        if _scope and not entries:
+            logger.warning("[img-lib] 范围会话 %s 里没有可用的图片消息，改为扫描全部会话", _scope)
+            for table in tables:
+                chat = names.get(table, "")
+                chat_dir = Path(attach) / __import__("hashlib").md5(chat.encode()).hexdigest() if chat else None
+                try:
+                    rows = con.execute(
+                        f'select local_id, message_content, WCDB_CT_message_content, create_time from "{table}" where local_type=3'
+                    ).fetchall()
+                except sqlite3.Error:
+                    continue
+                for row in rows:
+                    text = wdb._payload_text(row["message_content"], row["WCDB_CT_message_content"])
+                    m = _MD5_RE.search(text or "")
+                    a = _AES_RE.search(text or "")
+                    if not m or not a:
+                        continue
+                    md5 = m.group(1).lower()
+                    sizes = ready.get((chat, int(row["local_id"]))) or {}
+                    entry = entries.get(md5)
+                    if entry is None:
+                        entries[md5] = {
+                            "md5": md5,
+                            "aeskey": a.group(1),
+                            "cloneable": bool(sizes.get(131073)),
+                            "src_chat": chat,
+                            "src_local_id": int(row["local_id"]),
+                            "sizes": sizes,
+                            "payload": text,
+                            "chats": [chat] if chat else [],
+                            "samples": [{"table": table, "local_id": int(row["local_id"]), "chat": chat}],
+                            "months": [],
+                            "size": 0,
+                        }
+                        entry = entries[md5]
+                    month = time.strftime("%Y-%m", time.localtime(int(row["create_time"] or 0)))
+                    if month and month not in entry["months"]:
+                        entry["months"].append(month)
+                    if chat_dir and chat_dir.is_dir():
+                        for root, _dd, fs in os.walk(chat_dir):
+                            for f in fs:
+                                if f.lower().startswith(md5):
+                                    try:
+                                        entry["size"] = max(entry["size"], os.path.getsize(os.path.join(root, f)))
+                                    except OSError:
+                                        pass
         con.close()
     finally:
         plain.unlink(missing_ok=True)
@@ -233,10 +281,12 @@ def build_index(account: Optional[str] = None) -> dict[str, Any]:
         logger.info("[img-lib] 丢弃 %s 张没有本地文件的图", dropped)
 
     try:
-        # 注意：resource 目录同时是「聊天预览接口」的解密缓存，里面会有大量
-        # 与当前聊天记录无关的图片，所以默认不并入图片库；需要时用导入接口显式加。
-        if os.environ.get("WECHAT_TOOL_MERGE_RESOURCE_IMAGES") == "1":
+        # 一键解密产出的明文图（resource）与文件夹导入的图（imported）都要并入，
+        # 否则用户解密完、导入完，图片库里还是 0 张。
+        # 环境变量 WECHAT_TOOL_SKIP_RESOURCE_IMAGES=1 可关掉 resource 合并。
+        if os.environ.get("WECHAT_TOOL_SKIP_RESOURCE_IMAGES") != "1":
             _merge_resource_images(entries, account)
+        _merge_imported_images(entries, account)
     except Exception as exc:  # noqa: BLE001
         logger.warning("[img-lib] 合并解密资源失败：%s", exc)
 
@@ -279,6 +329,43 @@ def _load_image_keys(account: Optional[str]) -> tuple[str, int]:
 
 
 RESOURCE_INDEXED = "_resource_indexed_v1"
+
+def _merge_imported_images(entries: dict[str, dict[str, Any]], account: Optional[str]) -> int:
+    """把「从文件夹导入」的图片并回索引（重建时不能把它们丢掉）。"""
+    out_dir = imported_dir()
+    if not out_dir.is_dir():
+        return 0
+    added = 0
+    for path in out_dir.glob("*.dat"):
+        md5 = path.stem.lower()
+        if len(md5) != 32 or md5 in entries:
+            continue
+        try:
+            size = path.stat().st_size
+        except OSError:
+            continue
+        if size < 512:
+            continue
+        entries[md5] = {
+            "md5": md5,
+            "aeskey": "",
+            "payload": "",
+            "chats": [],
+            "samples": [],
+            "months": [],
+            "size": size,
+            "name": "",
+            "groups": [],
+            "tags": [],
+            "note": "",
+            "imported": True,
+            "cloneable": False,
+        }
+        added += 1
+    if added:
+        logger.info("[img-lib] 导入目录补入 %s 张", added)
+    return added
+
 
 def _merge_resource_images(entries: dict[str, dict[str, Any]], account: Optional[str]) -> int:
     """把「一键解密」产出的明文图片也纳入图片库。
@@ -608,6 +695,12 @@ def _has_real_file(item: dict[str, Any]) -> bool:
     md5 = str(item.get("md5") or "").lower()
     if len(md5) != 32:
         return False
+    # 一键解密/文件夹导入的图：imported_dir 里有 <md5>.dat 就能发
+    try:
+        if (imported_dir() / f"{md5}.dat").is_file():
+            return True
+    except Exception:  # noqa: BLE001
+        pass
     samples = item.get("samples") or []
     if not samples:
         return False

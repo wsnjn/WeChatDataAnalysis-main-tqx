@@ -368,8 +368,11 @@ def _write_message_sync(payload: WriteMessageRequest) -> dict[str, Any]:
                 confirm=True,
             )
             return {"action": "send", "kind": "image", "mode": "clone", **res}
-        if not (entry.get("samples") or []) and not __import__("os").environ.get("WECHAT_TOOL_ALLOW_IMPORTED_IMAGES") == "1":
-            raise wdb.EditBlocked("这张图不可克隆（缺资源索引或文件），无法发送。")
+        if not (entry.get("samples") or []):
+            # 没有真实消息来源（一键解密/文件夹导入的图）：只要 imported_dir 里有 dat 就能发，
+            # 发送后会补建缩略图 + 登记 hardlink，保证气泡能画出来
+            if not (image_library.imported_dir() / f"{str(payload.md5).lower()}.dat").is_file():
+                raise wdb.EditBlocked("这张图在本地没有可用的 .dat 文件，请先重建图片库或重新导入。")
     sticker_src = None
     if kind == "sticker":
         sticker_src = _find_sticker_source(payload.account, payload.md5)
@@ -475,6 +478,17 @@ def _write_message_sync(payload: WriteMessageRequest) -> dict[str, Any]:
                 shutil.copyfile(src, dst)
                 copy_info = {"ok": True, "target": str(target), "copied": [dst.name], "fallback": "imported"}
             _register_image_indexes(payload.account, chat, payload.md5, ts, copy_info, local_id)
+            # 缩略图必须是完整 JPEG 微信才画；源图（解密资源/导入图）没有 _t.dat，这里现做
+            thumb_info: dict[str, Any] = {}
+            try:
+                thumb_info = wdb.rebuild_thumbnails(payload.account, chat, [int(local_id)])
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("[images] 发送图片后重建缩略图失败：%s", exc)
+            try:
+                wdb.register_images_bulk(payload.account, chat, [int(local_id)])
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("[images] 发送图片后登记 hardlink 失败：%s", exc)
+            copy_info = {**copy_info, "thumb": thumb_info.get("rebuilt", 0)}
         _update_session(payload.account, chat, local_id, ts, ltype, text_payload, as_me, sid)
         return {"action": action, "kind": kind, "local_id": local_id, "create_time": ts, "file_copy": copy_info}
     finally:
