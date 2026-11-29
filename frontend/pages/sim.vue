@@ -242,15 +242,23 @@ const normalizeTexts = async (scope: 'all' | 'garbled' = 'all') => {  if (!activ
 }
 
 // Electron 里没有 window.prompt，所以改成页内编辑（原生弹窗在桌面端直接返回 null）
-// 用三个独立 ref 而不是嵌套对象，避免模板里 editing.value 的读写歧义
+// 用独立 ref；编辑目标用 **消息 id** 定位，不用下标 —— 改时间会触发重排，
+// 下标会错位，之前就出现「写进去的内容和气泡显示的不一样」（写到了别的消息上）
 const editIndex = ref(-1)
+const editId = ref('')
 const editField = ref<'content' | 'time' | 'type'>('content')
 const editValue = ref('')
+
+const findMessageById = (id: string) => {
+  const list = draft.value?.messages || []
+  return list.find((m: any) => String(m?.id) === String(id)) || null
+}
 
 const beginEdit = (index: number, field: 'content' | 'time' | 'type') => {
   const msg = draft.value?.messages?.[index]
   if (!msg) return
   editIndex.value = index
+  editId.value = String(msg.id || '')
   editField.value = field
   editValue.value = field === 'content'
     ? String(msg.content || '')
@@ -261,14 +269,16 @@ const beginEdit = (index: number, field: 'content' | 'time' | 'type') => {
 
 const cancelEdit = () => {
   editIndex.value = -1
+  editId.value = ''
   editValue.value = ''
 }
 
 const commitEdit = () => {
-  const index = editIndex.value
   const field = editField.value
   const value = editValue.value
-  const msg = draft.value?.messages?.[index]
+  // 优先按 id 找目标，找不到才退回下标
+  const msg = (editId.value ? findMessageById(editId.value) : null)
+    || draft.value?.messages?.[editIndex.value]
   if (msg) {
     if (field === 'content') {
       msg.content = value
