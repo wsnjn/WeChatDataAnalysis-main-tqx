@@ -27,6 +27,10 @@ from .logging_config import get_logger
 
 logger = get_logger(__name__)
 
+
+class _BoundSource(Exception):
+    """内部用：表示已从草稿绑定素材，跳过默认挑选。"""
+
 ALLOWED_TYPES = {"text", "sticker", "voice", "call", "image", "video"}
 MEDIA_KINDS = {"sticker", "voice", "call", "image", "video"}
 MAX_PLAN_ITEMS = 60
@@ -476,6 +480,18 @@ def execute_plan(
             continue
         try:
             try:
+                # 草稿里已经绑定了具体素材（/sim 里看到并确认过的那张），就用它
+                bound = item.get("media") or {}
+                if bound.get("md5") and item["type"] in ("image", "sticker"):
+                    if bound.get("src_chat") and bound.get("src_local_id"):
+                        media_sources[id(item)] = {
+                            "table": wdb._chat_table_for(str(bound["src_chat"])),
+                            "local_id": int(bound["src_local_id"]),
+                            "kind": item["type"],
+                            "source_username": str(bound["src_chat"]),
+                            "from": "bound",
+                        }
+                        raise _BoundSource()
                 picked = wdb.resolve_media_source(account, username, item["type"])
                 media_sources[id(item)] = picked
             except Exception:  # noqa: BLE001 - 会话里没有（或没有表）：退回素材库
@@ -509,6 +525,8 @@ def execute_plan(
                                 raise
                             logger.info("[agent] 素材池取尽，复用上一次成功的 %s 源", item["type"])
                             media_sources[id(item)] = reuse
+        except _BoundSource:
+            pass
         except Exception as exc:  # noqa: BLE001
             # 实在借不到：跳过这一条（不整批失败），写入其他条目并报告跳过项
             skip_ids.add(id(item))

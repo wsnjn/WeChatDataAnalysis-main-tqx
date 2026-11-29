@@ -315,6 +315,32 @@ const onSortByTime = () => {
   message.value = '已按时间重排'
 }
 
+// 图片气泡显示真实照片：草稿里绑定的 media 决定显示哪张
+const accountForUrl = () => encodeURIComponent(String(chatAccounts.selectedAccount || ''))
+const mediaUrl = (msg: any) => {
+  const media = msg?.media || null
+  if (!media || !media.md5) return ''
+  const acc = accountForUrl()
+  if (media.mode === 'clone' && media.src_chat && media.src_local_id) {
+    return `/api/chat/media/image?account=${acc}&username=${encodeURIComponent(media.src_chat)}&local_id=${media.src_local_id}&md5=${media.md5}`
+  }
+  if (media.mode === 'library') {
+    return `/api/images/preview?account=${acc}&md5=${media.md5}`
+  }
+  return ''
+}
+
+const nextMedia = async (msg: any) => {
+  if (!activeId.value || !msg?.id) return
+  try {
+    const res = await api.simMediaNext(activeId.value, msg.id, 1)
+    if (res?.media) msg.media = res.media
+    message.value = res ? `已换成第 ${res.index + 1} / ${res.total} 张` : ''
+  } catch (e: any) {
+    error.value = e?.message || '换图失败'
+  }
+}
+
 const toggleSender = (index: number) => {
   const msg = draft.value?.messages?.[index]
   if (!msg) return
@@ -552,6 +578,13 @@ onMounted(async () => {
                       :class="msg.sender === 'me' ? 'bg-[#95EC69] text-black bubble-tail-r' : 'bg-white text-gray-800 bubble-tail-l'"
                     >
                       <template v-if="msg.type === 'text'">{{ msg.content || '（空）' }}</template>
+                      <template v-else-if="msg.type === 'image' && mediaUrl(msg)">
+                        <div class="sim-img-wrap" @click="nextMedia(msg)" :title="'点击换下一张：' + (msg.content || '')">
+                          <img class="sim-img" :src="mediaUrl(msg)" :alt="msg.content || '图片'" loading="lazy" />
+                          <span class="sim-img-hint">换</span>
+                        </div>
+                        <div class="sim-media-caption">{{ msg.content }}</div>
+                      </template>
                       <template v-else>
                         <span class="sim-media-tag">{{ TYPE_LABEL[msg.type] }}</span>
                         <span>{{ msg.content }}</span>
@@ -718,4 +751,9 @@ onMounted(async () => {
 .sim-inline-title { font-size: 11px; color: #6b7280; }
 .sim-inline-hint { font-size: 10px; color: #9ca3af; }
 .sim-inline-edit { width: 280px; }
+.sim-img-wrap { position: relative; display: inline-block; cursor: pointer; }
+.sim-img { max-width: 220px; max-height: 260px; border-radius: 6px; display: block; }
+.sim-img-hint { position: absolute; right: 4px; bottom: 4px; background: rgba(0,0,0,.55); color: #fff; font-size: 10px; padding: 1px 5px; border-radius: 4px; }
+.sim-media-caption { font-size: 10px; color: #6b7280; margin-top: 2px; }
 </style>
+

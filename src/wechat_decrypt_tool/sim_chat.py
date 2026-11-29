@@ -208,6 +208,16 @@ def normalize_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
         }
         if raw.get("media_md5"):
             item["media_md5"] = str(raw["media_md5"])
+        # 绑定的具体素材（/sim 里显示的那张图），必须保留，否则保存即丢
+        media = raw.get("media")
+        if isinstance(media, dict) and media.get("md5"):
+            keep = {"kind": str(media.get("kind") or kind), "md5": str(media["md5"]),
+                    "mode": str(media.get("mode") or "")}
+            if media.get("src_chat"):
+                keep["src_chat"] = str(media["src_chat"])
+            if media.get("src_local_id"):
+                keep["src_local_id"] = int(media["src_local_id"])
+            item["media"] = keep
         out.append(item)
     return out
 

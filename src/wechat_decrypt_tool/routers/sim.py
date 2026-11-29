@@ -332,6 +332,77 @@ def _run_then_launch(job_id: str, runner) -> None:
         _job_update(job_id, finished_at=int(time.time()))
 
 
+
+@router.post("/api/sim/drafts/{draft_id}/media/next", summary="把某条媒体消息换成下一张素材")
+async def sim_media_next(draft_id: str, payload: dict):
+    message_id = str(payload.get("message_id") or "")
+    step = int(payload.get("step") or 1)
+    try:
+        draft = await asyncio.to_thread(sim_chat.load_draft, draft_id)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail={"code": "not_found", "message": str(exc)}) from exc
+
+    msgs = draft.get("messages") or []
+    target = next((m for m in msgs if str(m.get("id")) == message_id), None)
+    if target is None:
+        raise HTTPException(status_code=404, detail={"code": "no_message", "message": "消息不存在"})
+
+    kind = str(target.get("type") or "")
+    if kind not in ("image", "sticker"):
+        raise HTTPException(status_code=400, detail={"code": "bad_type", "message": "只能换图片/表情"})
+
+    pool = await asyncio.to_thread(_media_candidates, kind)
+    if not pool:
+        raise HTTPException(status_code=409, detail={"code": "no_pool", "message": "素材库是空的，先重建图片库/素材库"})
+
+    cur = target.get("media") or {}
+    cur_md5 = str(cur.get("md5") or "")
+    idx = next((i for i, c in enumerate(pool) if str(c.get("md5")) == cur_md5), -1)
+    nxt = pool[(idx + step) % len(pool)]
+    target["media"] = nxt
+    sim_chat.save_draft(draft)
+    return {"status": "success", "media": nxt, "index": pool.index(nxt), "total": len(pool)}
+
+
+def _media_candidates(kind: str) -> list[dict[str, Any]]:
+    if kind == "image":
+        out: list[dict[str, Any]] = []
+        try:
+            from .. import cloneable_index
+
+            for item in cloneable_index.list_cloneable(None, 500):
+                if item.get("chat") and item.get("local_id"):
+                    out.append({
+                        "kind": "image",
+                        "md5": item.get("md5"),
+                        "src_chat": item.get("chat"),
+                        "src_local_id": int(item.get("local_id")),
+                        "mode": "clone",
+                    })
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            from .. import image_library
+
+            for item in image_library.list_images(limit=500):
+                if item.get("sendable") and item.get("md5"):
+                    out.append({"kind": "image", "md5": item.get("md5"), "mode": "library"})
+        except Exception:  # noqa: BLE001
+            pass
+        return out
+    try:
+        from .. import media_library
+
+        data = media_library.load_library(None)
+        return [
+            {"kind": "sticker", "md5": s.get("md5"), "mode": "sticker"}
+            for s in (data.get("pools") or {}).get("sticker") or []
+            if s.get("md5")
+        ]
+    except Exception:  # noqa: BLE001
+        return []
+
+
 @router.post("/api/sim/drafts/{draft_id}/import_job", summary="后台导入（长草稿也不会超时）")
 async def sim_import_job(draft_id: str, payload: DraftImportPayload):
     if not payload.confirm:

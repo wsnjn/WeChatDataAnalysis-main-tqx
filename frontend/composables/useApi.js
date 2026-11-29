@@ -624,6 +624,13 @@ export const useApi = () => {
   }
 
   const getSimImportJob = async (jobId) => await request(`/sim/imports/${encodeURIComponent(jobId)}`)
+  const simMediaNext = async (draftId, messageId, step = 1) => {
+    return await request(/sim/drafts//media/next, {
+      method: 'POST',
+      body: { message_id: messageId, step }
+    })
+  }
+
   const fillMediaSimDraft = async (draftId, data = {}) => {
     return await request(`/sim/drafts/${encodeURIComponent(draftId)}/fill_media`, {
       method: 'POST',
@@ -1584,7 +1591,8 @@ export const useApi = () => {
     parseSimDraft,
     normalizeSimDraft,
     aiRewriteSimDraft,
-    fillMediaSimDraft,
+    fillMediaSimDraft,
+    simMediaNext,
     importSimDraftJob,
     getSimImportJob,
     importSimDraft,
