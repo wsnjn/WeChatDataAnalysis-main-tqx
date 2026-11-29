@@ -393,6 +393,15 @@ def _media_candidates(kind: str) -> list[dict[str, Any]]:
     try:
         from .. import media_library
 
+        # 1) 优先：本地表情文件（Persist）→ 有文件就能渲染、能发送
+        items = media_library.build_sticker_pool_from_files(None)
+        if items:
+            return [
+                {"kind": "sticker", "md5": s["md5"], "mode": "sticker",
+                 "caption": s.get("caption") or ""}
+                for s in items
+            ]
+        # 2) 退回素材库里的表情消息
         data = media_library.load_library(None)
         return [
             {"kind": "sticker", "md5": s.get("md5"), "mode": "sticker"}

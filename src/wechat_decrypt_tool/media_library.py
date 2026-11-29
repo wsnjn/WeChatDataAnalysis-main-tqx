@@ -884,6 +884,75 @@ def stats(account: Optional[str] = None) -> dict[str, Any]:
     }
 
 
+def load_emoticon_captions(account: Optional[str] = None) -> dict[str, str]:
+    """从 emoticon.db 读表情真实名称（md5 -> caption）。"""
+    import sqlite3
+
+    out: dict[str, str] = {}
+    try:
+        name, db_path, key_hex = wdb._account_db(account)
+    except Exception:  # noqa: BLE001
+        return out
+    acc = Path(db_path).parent.parent.parent
+    src = acc / "db_storage" / "emoticon" / "emoticon.db"
+    if not src.is_file():
+        return out
+    work = wdb.backup_root_for(name) / "_work"
+    work.mkdir(parents=True, exist_ok=True)
+    plain = work / "_emo_cap.db"
+    try:
+        wdb.decrypt_db(src, key_hex, plain)
+        con = sqlite3.connect(str(plain))
+        try:
+            for table, md5_col, cap_col in (
+                ("kStoreEmoticonCaptionsTable", "md5_", "caption_"),
+                ("kNonStoreEmoticonTable", "md5", "caption"),
+            ):
+                try:
+                    for md5, cap in con.execute(f"select {md5_col}, {cap_col} from {table}"):
+                        if md5 and cap:
+                            out[str(md5).lower()] = str(cap)
+                except sqlite3.Error:
+                    continue
+        finally:
+            con.close()
+    except Exception:  # noqa: BLE001
+        return out
+    finally:
+        plain.unlink(missing_ok=True)
+    return out
+
+
+def build_sticker_pool_from_files(account: Optional[str] = None) -> list[dict[str, Any]]:
+    """把 business/emoticon/Persist 里的表情文件做成可用的素材池。"""
+    try:
+        name, db_path, _key = wdb._account_db(account)
+    except Exception:  # noqa: BLE001
+        return []
+    acc = Path(db_path).parent.parent.parent
+    persist = acc / "business" / "emoticon" / "Persist"
+    if not persist.is_dir():
+        return []
+    captions = load_emoticon_captions(account)
+    items: list[dict[str, Any]] = []
+    for sub in sorted(persist.iterdir()):
+        if not sub.is_dir():
+            continue
+        for f in sorted(sub.iterdir()):
+            if not f.is_file() or len(f.name) != 32:
+                continue
+            md5 = f.name.lower()
+            items.append({
+                "md5": md5,
+                "type": "sticker",
+                "caption": captions.get(md5, ""),
+                "path": str(f),
+                "size": f.stat().st_size,
+                "sendable": True,
+            })
+    return items
+
+
 def pick_source(
     account: Optional[str],
     username: str,

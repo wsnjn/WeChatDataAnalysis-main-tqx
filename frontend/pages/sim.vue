@@ -327,6 +327,9 @@ const mediaUrl = (msg: any) => {
   if (media.mode === 'library') {
     return `/api/images/preview?account=${acc}&md5=${media.md5}`
   }
+  if (media.kind === 'sticker' || media.mode === 'sticker') {
+    return `/api/chat/media/emoji?account=${acc}&md5=${media.md5}`
+  }
   return ''
 }
 
@@ -585,6 +588,13 @@ onMounted(async () => {
                         </div>
                         <div class="sim-media-caption">{{ msg.content }}</div>
                       </template>
+                      <template v-else-if="msg.type === 'sticker' && mediaUrl(msg)">
+                        <div class="sim-img-wrap" @click="nextMedia(msg)" :title="'点击换下一个表情：' + (msg.content || '')">
+                          <img class="sim-sticker" :src="mediaUrl(msg)" :alt="msg.content || '表情'" loading="lazy" />
+                          <span class="sim-img-hint">换</span>
+                        </div>
+                        <div class="sim-media-caption">{{ msg.content }}</div>
+                      </template>
                       <template v-else>
                         <span class="sim-media-tag">{{ TYPE_LABEL[msg.type] }}</span>
                         <span>{{ msg.content }}</span>
@@ -755,5 +765,6 @@ onMounted(async () => {
 .sim-img { max-width: 220px; max-height: 260px; border-radius: 6px; display: block; }
 .sim-img-hint { position: absolute; right: 4px; bottom: 4px; background: rgba(0,0,0,.55); color: #fff; font-size: 10px; padding: 1px 5px; border-radius: 4px; }
 .sim-media-caption { font-size: 10px; color: #6b7280; margin-top: 2px; }
+.sim-sticker { width: 110px; height: 110px; object-fit: contain; display: block; border-radius: 6px; background: rgba(255,255,255,.5); }
 </style>
 
