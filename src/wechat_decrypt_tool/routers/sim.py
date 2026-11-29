@@ -333,6 +333,49 @@ def _run_then_launch(job_id: str, runner) -> None:
 
 
 
+
+@router.get("/api/sim/media/candidates", summary="可选素材列表（图片/表情，带预览地址）")
+async def sim_media_candidates(kind: str = "image"):
+    kind = "sticker" if str(kind).lower().startswith("sticker") else "image"
+    items = await asyncio.to_thread(_media_candidates, kind)
+    out = []
+    for item in items:
+        md5 = str(item.get("md5") or "")
+        if not md5:
+            continue
+        if kind == "sticker":
+            preview = f"/api/chat/media/emoji?md5={md5}"
+        elif item.get("mode") == "clone" and item.get("src_chat"):
+            preview = ("/api/chat/media/image?username=%s&local_id=%s&md5=%s"
+                       % (item["src_chat"], item.get("src_local_id"), md5))
+        else:
+            preview = f"/api/images/preview?md5={md5}"
+        out.append({**item, "preview": preview})
+    return {"status": "success", "kind": kind, "count": len(out), "items": out}
+
+
+@router.post("/api/sim/drafts/{draft_id}/media/set", summary="把某条消息的素材指定成选中的那张")
+async def sim_media_set(draft_id: str, payload: dict):
+    message_id = str(payload.get("message_id") or "")
+    md5 = str(payload.get("md5") or "").lower()
+    kind = "sticker" if str(payload.get("kind") or "").lower().startswith("sticker") else "image"
+    try:
+        draft = await asyncio.to_thread(sim_chat.load_draft, draft_id)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail={"code": "not_found", "message": str(exc)}) from exc
+    msgs = draft.get("messages") or []
+    target = next((m for m in msgs if str(m.get("id")) == message_id), None)
+    if target is None:
+        raise HTTPException(status_code=404, detail={"code": "no_message", "message": "消息不存在"})
+    pool = await asyncio.to_thread(_media_candidates, kind)
+    pick = next((c for c in pool if str(c.get("md5")).lower() == md5), None)
+    if pick is None:
+        raise HTTPException(status_code=404, detail={"code": "no_media", "message": "素材里没有这张"})
+    target["media"] = pick
+    sim_chat.save_draft(draft)
+    return {"status": "success", "media": pick}
+
+
 @router.post("/api/sim/drafts/{draft_id}/media/next", summary="把某条媒体消息换成下一张素材")
 async def sim_media_next(draft_id: str, payload: dict):
     message_id = str(payload.get("message_id") or "")

@@ -343,6 +343,63 @@ const mediaUrl = (msg: any) => {
   return ''
 }
 
+// 选图器：点开弹网格，直接挑想要的那张（比一个个换快）
+const pickerOpen = ref(false)
+const pickerKind = ref<'image' | 'sticker'>('image')
+const pickerLoading = ref(false)
+const pickerItems = ref<any[]>([])
+const pickerTarget = ref<any>(null)
+const pickerQuery = ref('')
+
+const pickerShown = computed(() => {
+  const kw = String(pickerQuery.value || '').trim().toLowerCase()
+  if (!kw) return pickerItems.value
+  return (pickerItems.value || []).filter((it: any) =>
+    String(it.md5 || '').toLowerCase().includes(kw) || String(it.caption || '').toLowerCase().includes(kw))
+})
+
+const openPicker = async (msg: any) => {
+  if (!msg?.id) return
+  pickerTarget.value = msg
+  pickerKind.value = String(msg.type) === 'sticker' ? 'sticker' : 'image'
+  pickerQuery.value = ''
+  pickerOpen.value = true
+  pickerLoading.value = true
+  pickerItems.value = []
+  try {
+    const res = await api.simMediaCandidates(pickerKind.value)
+    pickerItems.value = res?.items || []
+  } catch (e: any) {
+    error.value = e?.message || '素材列表加载失败'
+  } finally {
+    pickerLoading.value = false
+  }
+}
+
+const chooseMedia = async (item: any) => {
+  const msg = pickerTarget.value
+  if (!msg?.id || !item?.md5) return
+  try {
+    const res = await api.simMediaSet(activeId.value, msg.id, item.md5, pickerKind.value)
+    if (res?.media) msg.media = res.media
+    message.value = '已换成选中的这张（记得点「保存」）'
+    pickerOpen.value = false
+  } catch (e: any) {
+    error.value = e?.message || '换图失败'
+  }
+}
+
+const pickerPreview = (item: any) => {
+  const acc = accountForUrl()
+  const md5 = String(item?.md5 || '')
+  if (!md5) return ''
+  if (pickerKind.value === 'sticker') return `/api/chat/media/emoji?account=${acc}&md5=${md5}`
+  if (item?.mode === 'clone' && item?.src_chat) {
+    return `/api/chat/media/image?account=${acc}&username=${encodeURIComponent(item.src_chat)}&local_id=${item.src_local_id}&md5=${md5}`
+  }
+  return `/api/images/preview?account=${acc}&md5=${md5}`
+}
+
 const nextMedia = async (msg: any) => {
   if (!activeId.value || !msg?.id) return
   try {
@@ -592,16 +649,16 @@ onMounted(async () => {
                     >
                       <template v-if="msg.type === 'text'">{{ msg.content || '（空）' }}</template>
                       <template v-else-if="msg.type === 'image' && mediaUrl(msg)">
-                        <div class="sim-img-wrap" @click="nextMedia(msg)" :title="'点击换下一张：' + (msg.content || '')">
+                        <div class="sim-img-wrap" @click="openPicker(msg)" :title="'点击选图：' + (msg.content || '')">
                           <img class="sim-img" :src="mediaUrl(msg)" :alt="msg.content || '图片'" loading="lazy" />
-                          <span class="sim-img-hint">换</span>
+                          <span class="sim-img-hint">选</span>
                         </div>
                         <div class="sim-media-caption">{{ msg.content }}</div>
                       </template>
                       <template v-else-if="msg.type === 'sticker' && mediaUrl(msg)">
-                        <div class="sim-img-wrap" @click="nextMedia(msg)" :title="'点击换下一个表情：' + (msg.content || '')">
+                        <div class="sim-img-wrap" @click="openPicker(msg)" :title="'点击选表情：' + (msg.content || '')">
                           <img class="sim-sticker" :src="mediaUrl(msg)" :alt="msg.content || '表情'" loading="lazy" />
-                          <span class="sim-img-hint">换</span>
+                          <span class="sim-img-hint">选</span>
                         </div>
                         <div class="sim-media-caption">{{ msg.content }}</div>
                       </template>
@@ -702,7 +759,35 @@ onMounted(async () => {
         </div>
       </aside>
     </div>
+  
+  <!-- 选图器：点图片/表情弹出，直接挑想要的 -->
+  <div v-if="pickerOpen" class="sim-picker-mask" @click.self="pickerOpen = false">
+    <div class="sim-picker">
+      <div class="sim-picker-head">
+        <span>{{ pickerKind === 'sticker' ? '选择表情' : '选择图片' }}</span>
+        <span class="sim-picker-count">{{ pickerShown.length }} / {{ pickerItems.length }}</span>
+        <button class="sim-btn sim-btn--mini" @click="pickerOpen = false">关闭</button>
+      </div>
+      <div class="sim-picker-search">
+        <input v-model="pickerQuery" class="sim-inline-input" placeholder="搜索 md5 或名称" />
+      </div>
+      <div v-if="pickerLoading" class="sim-picker-empty">加载中…</div>
+      <div v-else-if="!pickerShown.length" class="sim-picker-empty">没有可选素材</div>
+      <div v-else class="sim-picker-grid">
+        <button
+          v-for="item in pickerShown"
+          :key="item.md5"
+          class="sim-picker-cell"
+          :class="{ 'sim-picker-cell--on': pickerTarget && pickerTarget.media && pickerTarget.media.md5 === item.md5 }"
+          @click="chooseMedia(item)"
+        >
+          <img :src="pickerPreview(item)" loading="lazy" :alt="item.md5" />
+          <span v-if="item.caption" class="sim-picker-cap">{{ item.caption }}</span>
+        </button>
+      </div>
+    </div>
   </div>
+</div>
 </template>
 
 <style scoped>
@@ -776,5 +861,20 @@ onMounted(async () => {
 .sim-img-hint { position: absolute; right: 4px; bottom: 4px; background: rgba(0,0,0,.55); color: #fff; font-size: 10px; padding: 1px 5px; border-radius: 4px; }
 .sim-media-caption { font-size: 10px; color: #6b7280; margin-top: 2px; }
 .sim-sticker { width: 110px; height: 110px; object-fit: contain; display: block; border-radius: 6px; background: rgba(255,255,255,.5); }
+
+.sim-picker-mask { position: fixed; inset: 0; background: rgba(0,0,0,.35); display: flex; align-items: center; justify-content: center; z-index: 60; }
+.sim-picker { width: min(880px, 92vw); max-height: 82vh; background: #fff; border-radius: 12px; display: flex; flex-direction: column; overflow: hidden; box-shadow: 0 12px 32px rgba(0,0,0,.18); }
+.sim-picker-head { display: flex; align-items: center; gap: 10px; padding: 10px 14px; border-bottom: 1px solid #eef0f3; font-size: 13px; font-weight: 600; }
+.sim-picker-count { font-size: 11px; color: #6b7280; font-weight: 400; }
+.sim-picker-head .sim-btn { margin-left: auto; }
+.sim-picker-search { padding: 8px 14px; border-bottom: 1px solid #f3f4f6; }
+.sim-picker-empty { padding: 28px; text-align: center; color: #9ca3af; font-size: 12px; }
+.sim-picker-grid { padding: 12px; overflow: auto; display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 8px; }
+.sim-picker-cell { position: relative; border: 2px solid transparent; border-radius: 8px; background: #f8f9fb; padding: 4px; cursor: pointer; display: flex; align-items: center; justify-content: center; min-height: 96px; }
+.sim-picker-cell:hover { border-color: #93c5fd; }
+.sim-picker-cell--on { border-color: #2563eb; box-shadow: 0 0 0 2px rgba(37,99,235,.15); }
+.sim-picker-cell img { max-width: 100%; max-height: 88px; object-fit: contain; display: block; }
+.sim-picker-cap { position: absolute; left: 2px; right: 2px; bottom: 2px; font-size: 10px; color: #4b5563; background: rgba(255,255,255,.85); border-radius: 4px; padding: 0 3px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 </style>
+
 

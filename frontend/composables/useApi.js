@@ -631,6 +631,16 @@ export const useApi = () => {
     })
   }
 
+  const simMediaCandidates = async (kind = 'image') =>
+    await request(`/sim/media/candidates?kind=${encodeURIComponent(kind)}`)
+
+  const simMediaSet = async (draftId, messageId, md5, kind = 'image') => {
+    return await request(`/sim/drafts/${encodeURIComponent(draftId)}/media/set`, {
+      method: 'POST',
+      body: { message_id: messageId, md5, kind }
+    })
+  }
+
   const fillMediaSimDraft = async (draftId, data = {}) => {
     return await request(`/sim/drafts/${encodeURIComponent(draftId)}/fill_media`, {
       method: 'POST',
@@ -1592,7 +1602,9 @@ export const useApi = () => {
     normalizeSimDraft,
     aiRewriteSimDraft,
     fillMediaSimDraft,
-    simMediaNext,
+    simMediaNext,
+    simMediaCandidates,
+    simMediaSet,
     importSimDraftJob,
     getSimImportJob,
     importSimDraft,
