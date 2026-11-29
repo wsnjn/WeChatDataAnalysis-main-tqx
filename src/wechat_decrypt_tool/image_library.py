@@ -376,7 +376,7 @@ def _merge_attach_images(entries: dict[str, dict[str, Any]], account: Optional[s
                 continue
             if len(stem) != 32 or any(c not in "0123456789abcdef" for c in stem):
                 continue  # 只处理 md5 命名的；<localid>_<ts> 命名的交给消息行逻辑
-            if stem in entries:
+            if stem in entries or stem in stickers:
                 continue
             try:
                 size = path.stat().st_size
@@ -417,10 +417,13 @@ def _merge_imported_images(entries: dict[str, dict[str, Any]], account: Optional
     out_dir = imported_dir()
     if not out_dir.is_dir():
         return 0
+    stickers = _sticker_md5_set(account)
     added = 0
     for path in out_dir.glob("*.dat"):
         md5 = path.stem.lower()
         if len(md5) != 32 or md5 in entries:
+            continue
+        if md5 in stickers:
             continue
         try:
             size = path.stat().st_size
@@ -449,6 +452,56 @@ def _merge_imported_images(entries: dict[str, dict[str, Any]], account: Optional
     return added
 
 
+_STICKER_CACHE: dict[str, set[str]] = {}
+
+
+def _sticker_md5_set(account: Optional[str] = None) -> set[str]:
+    """本机表情库里的 md5 集合（图片库要把它们排除掉）。"""
+    try:
+        name, db_path, _key = wdb._account_db(account)
+    except Exception:  # noqa: BLE001
+        return set()
+    if name in _STICKER_CACHE:
+        return _STICKER_CACHE[name]
+    acc_dir = Path(db_path).parent.parent.parent
+    out: set[str] = set()
+    emoticon = acc_dir / "business" / "emoticon" / "Persist"
+    if emoticon.is_dir():
+        for sub in emoticon.iterdir():
+            if not sub.is_dir():
+                continue
+            for f in sub.iterdir():
+                if f.is_file() and len(f.name) == 32:
+                    out.add(f.name.lower())
+    # 表情消息里的 md5（local_type=47）
+    work = wdb.backup_root_for(name) / "_work"
+    work.mkdir(parents=True, exist_ok=True)
+    for db_file in sorted(Path(db_path).parent.glob("message_*.db")):
+        plain = work / f"_stk_{db_file.stem}.db"
+        try:
+            wdb.decrypt_db(db_file, _key, plain)
+            con = sqlite3.connect(str(plain))
+            try:
+                for (table,) in con.execute(
+                    "select name from sqlite_master where type='table' and name like 'Msg_%'"
+                ):
+                    for content, ct in con.execute(
+                        f'select message_content, WCDB_CT_message_content from "{table}" where local_type=47'
+                    ):
+                        text = wdb._payload_text(content, int(ct or 0)) or ""
+                        for m in _MD5_RE.finditer(text):
+                            out.add(m.group(1).lower())
+            finally:
+                con.close()
+        except Exception:  # noqa: BLE001
+            continue
+        finally:
+            plain.unlink(missing_ok=True)
+    _STICKER_CACHE[name] = out
+    logger.info("[img-lib] 表情库 md5 %s 个（图片库会排除）", len(out))
+    return out
+
+
 def _merge_resource_images(entries: dict[str, dict[str, Any]], account: Optional[str]) -> int:
     """把「一键解密」产出的明文图片也纳入图片库。
 
@@ -469,12 +522,15 @@ def _merge_resource_images(entries: dict[str, dict[str, Any]], account: Optional
         logger.warning("[img-lib] 没有图片密钥，跳过解密资源目录")
         return 0
     out_dir = imported_dir()
+    stickers = _sticker_md5_set(account)
     added = 0
     for path in res_dir.rglob("*"):
         if not path.is_file() or path.suffix.lower() not in {".jpg", ".jpeg", ".png", ".gif", ".webp"}:
             continue
         md5 = path.stem.lower()
         if len(md5) != 32 or md5 in entries:
+            continue
+        if md5 in stickers:      # 表情包不是图片，交给表情库
             continue
         try:
             raw = path.read_bytes()
