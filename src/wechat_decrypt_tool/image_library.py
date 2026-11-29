@@ -131,164 +131,188 @@ def _ensure_preview_copy(chat_dir: Path, local_id: int, create_time: int, md5: s
                 return False
     return False
 
+def _field3_of(packed: bytes) -> str:
+    """从 packed_info_data 里取 field3（图片文件名）。"""
+    if not packed:
+        return ""
+    idx = packed.find(b"\x1a")
+    while idx >= 0:
+        pos, shift, length = idx + 1, 0, 0
+        while pos < len(packed):
+            byte = packed[pos]
+            length |= (byte & 0x7F) << shift
+            pos += 1
+            if not byte & 0x80:
+                break
+            shift += 7
+        chunk = packed[pos:pos + length]
+        if chunk.startswith(b'" '):
+            return chunk[2:].decode("utf-8", "ignore")
+        idx = packed.find(b"\x1a", idx + 1)
+    return ""
+
+
+def _collect_table_rows(
+    con: sqlite3.Connection,
+    table: str,
+    chat: str,
+    entries: dict[str, dict[str, Any]],
+    ready: dict[tuple[str, int], dict[int, int]],
+    attach: str,
+) -> None:
+    """把一个会话表里的图片消息并进 entries（按 md5 聚合）。"""
+    import hashlib as _hl
+
+    try:
+        rows = con.execute(
+            f'select local_id, message_content, WCDB_CT_message_content, create_time, packed_info_data '
+            f'from "{table}" where local_type=3'
+        ).fetchall()
+    except sqlite3.Error:
+        return
+    chat_dir = Path(attach) / _hl.md5(chat.encode()).hexdigest() if chat else None
+    for row in rows:
+        text = wdb._payload_text(row["message_content"], row["WCDB_CT_message_content"])
+        m = _MD5_RE.search(text or "")
+        a = _AES_RE.search(text or "")
+        if not m or not a:
+            continue
+        md5 = m.group(1).lower()
+        sizes = ready.get((chat, int(row["local_id"]))) or {}
+        entry = entries.get(md5)
+        if entry is None:
+            entry = {
+                "md5": md5,
+                "aeskey": a.group(1),
+                "cloneable": bool(sizes.get(131073)),
+                "src_chat": chat,
+                "src_local_id": int(row["local_id"]),
+                "sizes": sizes,
+                "payload": text,
+                "chats": [],
+                "samples": [],
+                "months": [],
+                "size": 0,
+            }
+            entries[md5] = entry
+        if chat and chat not in entry["chats"]:
+            entry["chats"].append(chat)
+        if len(entry["samples"]) < 5:
+            entry["samples"].append({"table": table, "local_id": int(row["local_id"]), "chat": chat})
+        month = time.strftime("%Y-%m", time.localtime(int(row["create_time"] or 0)))
+        try:
+            _ensure_preview_copy(chat_dir, int(row["local_id"]), int(row["create_time"] or 0), md5)
+        except Exception:  # noqa: BLE001
+            pass
+        if month and month not in entry["months"]:
+            entry["months"].append(month)
+        # 文件名以 field3 为准（用户用别的工具改过 md5，文件名没变）
+        try:
+            f3 = _field3_of(bytes(row["packed_info_data"] or b""))
+        except Exception:  # noqa: BLE001
+            f3 = ""
+        if f3:
+            entry.setdefault("file_name", f3)
+        if chat_dir and chat_dir.is_dir():
+            for prefix in ([f3] if f3 else []) + [md5]:
+                if not prefix:
+                    continue
+                for path in chat_dir.rglob(f"{prefix}.dat"):
+                    if not path.is_file() or path.stem.lower().endswith(("_t", "_h")):
+                        continue
+                    try:
+                        entry["size"] = max(int(entry.get("size") or 0), path.stat().st_size)
+                        entry["file_path"] = str(path)
+                    except OSError:
+                        pass
+
+
 def build_index(account: Optional[str] = None) -> dict[str, Any]:
-    """扫描全账号的图片消息，按 md5 聚合。只读。"""
+    """扫描全账号所有 message_*.db 的图片消息，按 md5 聚合。只读。"""
     name, db_path, key_hex, attach = _account_paths(account)
     work = wdb.backup_root_for(name) / "_work"
     work.mkdir(parents=True, exist_ok=True)
-    plain = work / "_img_index.db"
     entries: dict[str, dict[str, Any]] = {}
-    work_dir = work
-    ready = _resource_ready_map(account, work_dir)
+    ready = _resource_ready_map(account, work)
     try:
-        wdb._release_native_core()
-        wdb.decrypt_db(db_path, key_hex, plain)
         names = _session_names(Path(attach).parent.parent, key_hex, work)
-        con = sqlite3.connect(str(plain))
-        con.row_factory = sqlite3.Row
-        tables = [r[0] for r in con.execute("select name from sqlite_master where type='table' and name like 'Msg_%'")]
-        _scope = _scope_chat()
-        scope_hit = 0
-        for table in tables:
-            chat = names.get(table, "")
-            if _scope and chat != _scope:
-                continue
-            scope_hit += 1
-            chat_dir = Path(attach) / __import__("hashlib").md5(chat.encode()).hexdigest() if chat else None
-            try:
-                rows = con.execute(
-                    f'select local_id, message_content, WCDB_CT_message_content, create_time from "{table}" where local_type=3'
-                ).fetchall()
-            except sqlite3.Error:
-                continue
-            for row in rows:
-                text = wdb._payload_text(row["message_content"], row["WCDB_CT_message_content"])
-                m = _MD5_RE.search(text or "")
-                a = _AES_RE.search(text or "")
-                if not m or not a:
-                    continue
-                md5 = m.group(1).lower()
-                sizes = ready.get((chat, int(row["local_id"]))) or {}
-                cloneable = bool(sizes.get(131073))
-                entry = entries.get(md5)
-                if entry is None:
-                    entry = {
-                        "md5": md5,
-                        "aeskey": a.group(1),
-                        "cloneable": cloneable,
-                        "src_chat": chat,
-                        "src_local_id": int(row["local_id"]),
-                        "sizes": sizes,
-                        "payload": text,
-                        "chats": [],
-                        "samples": [],
-                        "months": [],
-                        "size": 0,
-                    }
-                    entries[md5] = entry
-                if chat and chat not in entry["chats"]:
-                    entry["chats"].append(chat)
-                if len(entry["samples"]) < 5:
-                    entry["samples"].append({"table": table, "local_id": int(row["local_id"]), "chat": chat})
-                month = time.strftime("%Y-%m", time.localtime(int(row["create_time"] or 0)))
-                try:
-                    _ct = int(row["create_time"] or 0)
-                    _chat_dir = Path(attach) / __import__("hashlib").md5(chat.encode()).hexdigest()
-                    _ensure_preview_copy(_chat_dir, int(row["local_id"]), _ct, md5)
-                except Exception:  # noqa: BLE001
-                    pass
-                if month and month not in entry["months"]:
-                    entry["months"].append(month)
-                if chat_dir and chat_dir.is_dir():
-                    for root, _dd, fs in os.walk(chat_dir):
-                        for f in fs:
-                            if f.lower().startswith(md5):
-                                try:
-                                    entry["size"] = max(entry["size"], os.path.getsize(os.path.join(root, f)))
-                                except OSError:
-                                    pass
-        if _scope and not entries:
-            logger.warning("[img-lib] 范围会话 %s 里没有可用的图片消息，改为扫描全部会话", _scope)
+    except Exception:  # noqa: BLE001
+        names = {}
+
+    db_files = sorted(Path(db_path).parent.glob("message_*.db"))
+    if not db_files:
+        db_files = [Path(db_path)]
+
+    scope = _scope_chat()
+    scanned_dbs = 0
+    scanned_tables = 0
+    for db_file in db_files:
+        plain = work / f"_img_index_{db_file.stem}.db"
+        try:
+            wdb._release_native_core()
+            wdb.decrypt_db(db_file, key_hex, plain)
+            con = sqlite3.connect(str(plain))
+            con.row_factory = sqlite3.Row
+            tables = [r[0] for r in con.execute(
+                "select name from sqlite_master where type='table' and name like 'Msg_%'")]
             for table in tables:
                 chat = names.get(table, "")
-                chat_dir = Path(attach) / __import__("hashlib").md5(chat.encode()).hexdigest() if chat else None
-                try:
-                    rows = con.execute(
-                        f'select local_id, message_content, WCDB_CT_message_content, create_time from "{table}" where local_type=3'
-                    ).fetchall()
-                except sqlite3.Error:
+                if scope and chat and chat != scope:
                     continue
-                for row in rows:
-                    text = wdb._payload_text(row["message_content"], row["WCDB_CT_message_content"])
-                    m = _MD5_RE.search(text or "")
-                    a = _AES_RE.search(text or "")
-                    if not m or not a:
-                        continue
-                    md5 = m.group(1).lower()
-                    sizes = ready.get((chat, int(row["local_id"]))) or {}
-                    entry = entries.get(md5)
-                    if entry is None:
-                        entries[md5] = {
-                            "md5": md5,
-                            "aeskey": a.group(1),
-                            "cloneable": bool(sizes.get(131073)),
-                            "src_chat": chat,
-                            "src_local_id": int(row["local_id"]),
-                            "sizes": sizes,
-                            "payload": text,
-                            "chats": [chat] if chat else [],
-                            "samples": [{"table": table, "local_id": int(row["local_id"]), "chat": chat}],
-                            "months": [],
-                            "size": 0,
-                        }
-                        entry = entries[md5]
-                    month = time.strftime("%Y-%m", time.localtime(int(row["create_time"] or 0)))
-                    if month and month not in entry["months"]:
-                        entry["months"].append(month)
-                    if chat_dir and chat_dir.is_dir():
-                        for root, _dd, fs in os.walk(chat_dir):
-                            for f in fs:
-                                if f.lower().startswith(md5):
-                                    try:
-                                        entry["size"] = max(entry["size"], os.path.getsize(os.path.join(root, f)))
-                                    except OSError:
-                                        pass
-        con.close()
-    finally:
-        plain.unlink(missing_ok=True)
-        wdb._release_native_core()
+                scanned_tables += 1
+                _collect_table_rows(con, table, chat, entries, ready, attach)
+            con.close()
+            scanned_dbs += 1
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[img-lib] 扫描 %s 失败：%s", db_file.name, exc)
+        finally:
+            plain.unlink(missing_ok=True)
+            wdb._release_native_core()
 
-    # 补全/过滤：没找到任何文件（或只有缩略图）的图片直接丢掉，避免点开是空白
+    # 范围会话里没有图片 → 回退成全账号（用户清空历史后常见）
+    if scope and not entries:
+        logger.warning("[img-lib] 范围会话 %s 里没有可用的图片消息，改为扫描全部会话", scope)
+        for db_file in db_files:
+            plain = work / f"_img_index_{db_file.stem}.db"
+            try:
+                wdb._release_native_core()
+                wdb.decrypt_db(db_file, key_hex, plain)
+                con = sqlite3.connect(str(plain))
+                con.row_factory = sqlite3.Row
+                tables = [r[0] for r in con.execute(
+                    "select name from sqlite_master where type='table' and name like 'Msg_%'")]
+                for table in tables:
+                    _collect_table_rows(con, table, names.get(table, ""), entries, ready, attach)
+                con.close()
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("[img-lib] 回退扫描 %s 失败：%s", db_file.name, exc)
+            finally:
+                plain.unlink(missing_ok=True)
+                wdb._release_native_core()
+
+    # 补全/过滤：没找到任何文件的图片也保留（用户要求不漏）
     attach_root = Path(attach)
-    if attach_root.is_dir():
-        hash_dirs = [d for d in attach_root.iterdir() if d.is_dir()]
-    else:
-        hash_dirs = []
-    dropped = 0
-    for md5 in list(entries.keys()):
-        entry = entries[md5]
+    hash_dirs = [d for d in attach_root.iterdir() if d.is_dir()] if attach_root.is_dir() else []
+    for md5, entry in list(entries.items()):
         if int(entry.get("size") or 0) <= 0:
             for hd in hash_dirs:
+                found = False
                 for path in hd.rglob(f"{md5}*"):
-                    if path.is_file():
+                    if path.is_file() and not path.stem.lower().endswith(("_t", "_h")):
                         entry["size"] = path.stat().st_size
+                        found = True
                         break
-                if int(entry.get("size") or 0) > 0:
+                if found:
                     break
-        # 用户要求：宁可有重复/无文件也不漏，图片消息一律保留
-        pass
-    if dropped:
-        logger.info("[img-lib] 丢弃 %s 张没有本地文件的图", dropped)
 
     try:
-        # 一键解密产出的明文图（resource）与文件夹导入的图（imported）都要并入，
-        # 否则用户解密完、导入完，图片库里还是 0 张。
-        # 环境变量 WECHAT_TOOL_SKIP_RESOURCE_IMAGES=1 可关掉 resource 合并。
+        # 一键解密产出的明文图、attach 里没有消息行的 .dat、文件夹导入的图，都要并入
         if os.environ.get("WECHAT_TOOL_SKIP_RESOURCE_IMAGES") != "1":
             _merge_resource_images(entries, account)
+        _merge_attach_images(entries, account)
         _merge_imported_images(entries, account)
     except Exception as exc:  # noqa: BLE001
-        logger.warning("[img-lib] 合并解密资源失败：%s", exc)
+        logger.warning("[img-lib] 合并外部图片失败：%s", exc)
 
     meta = load_meta()
     for md5, entry in entries.items():
@@ -297,6 +321,7 @@ def build_index(account: Optional[str] = None) -> dict[str, Any]:
         entry["groups"] = _split_values(info.get("groups") or info.get("group"))
         entry["tags"] = _split_values(info.get("tags"))
         entry["note"] = info.get("note", "")
+
     data = {
         "account": name,
         "built_at": int(time.time()),
@@ -305,7 +330,8 @@ def build_index(account: Optional[str] = None) -> dict[str, Any]:
     path = image_index_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
-    logger.info("[img-lib] 索引完成：%s 张", len(entries))
+    logger.info("[img-lib] 索引完成：%s 张（扫描 %s 个 message_*.db / %s 个会话表）",
+                len(entries), scanned_dbs, scanned_tables)
     return data
 
 
@@ -329,6 +355,62 @@ def _load_image_keys(account: Optional[str]) -> tuple[str, int]:
 
 
 RESOURCE_INDEXED = "_resource_indexed_v1"
+
+def _merge_attach_images(entries: dict[str, dict[str, Any]], account: Optional[str]) -> int:
+    """把 attach 目录里的图片 .dat（即使没有消息行）也纳入图片库。"""
+    import hashlib as _hl
+
+    name, db_path, _key = wdb._account_db(account)
+    attach = Path(db_path).parent.parent.parent / "msg" / "attach"
+    if not attach.is_dir():
+        return 0
+    out_dir = imported_dir()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    added = 0
+    for chat_dir in attach.iterdir():
+        if not chat_dir.is_dir():
+            continue
+        for path in chat_dir.rglob("*.dat"):
+            stem = path.stem.lower()
+            if stem.endswith("_t") or stem.endswith("_h"):
+                continue
+            if len(stem) != 32 or any(c not in "0123456789abcdef" for c in stem):
+                continue  # 只处理 md5 命名的；<localid>_<ts> 命名的交给消息行逻辑
+            if stem in entries:
+                continue
+            try:
+                size = path.stat().st_size
+            except OSError:
+                continue
+            if size < 512:
+                continue
+            dat = out_dir / f"{stem}.dat"
+            if not dat.is_file():
+                try:
+                    dat.write_bytes(path.read_bytes())
+                except OSError:
+                    continue
+            entries[stem] = {
+                "md5": stem,
+                "aeskey": "",
+                "payload": "",
+                "chats": [],
+                "samples": [],
+                "months": [],
+                "size": size,
+                "name": "",
+                "groups": [],
+                "tags": [],
+                "note": "",
+                "imported": True,
+                "cloneable": False,
+                "source_path": str(path),
+            }
+            added += 1
+    if added:
+        logger.info("[img-lib] attach 目录补入 %s 张（无消息行的图片文件）", added)
+    return added
+
 
 def _merge_imported_images(entries: dict[str, dict[str, Any]], account: Optional[str]) -> int:
     """把「从文件夹导入」的图片并回索引（重建时不能把它们丢掉）。"""
