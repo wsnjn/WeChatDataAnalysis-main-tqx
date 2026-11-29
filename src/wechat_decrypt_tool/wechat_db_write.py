@@ -3019,6 +3019,36 @@ def clone_image_message(
         _release_native_core()
 
 
+def _load_source_row(account: Optional[str], table: str, local_id: int) -> Optional[dict[str, Any]]:
+    """在账号的所有 message_*.db 里找一条源消息（先 message_0，再其它库）。"""
+    name, db_path, key_hex = _account_db(account)
+    db_path = Path(db_path)
+    candidates = [db_path] + [p for p in sorted(db_path.parent.glob("message_*.db")) if p != db_path]
+    work = backup_root_for(name) / "_work"
+    work.mkdir(parents=True, exist_ok=True)
+    for db_file in candidates:
+        if not db_file.is_file():
+            continue
+        plain = work / f"_srcfind_{db_file.stem}.db"
+        try:
+            decrypt_db(db_file, key_hex, plain)
+            con = sqlite3.connect(str(plain))
+            try:
+                if not _table_columns(con, table):
+                    continue
+                con.row_factory = sqlite3.Row
+                row = con.execute(f'select * from "{table}" where local_id=?', (int(local_id),)).fetchone()
+                if row is not None:
+                    return dict(row)
+            finally:
+                con.close()
+        except Exception:  # noqa: BLE001
+            continue
+        finally:
+            plain.unlink(missing_ok=True)
+    return None
+
+
 def clone_message(
     account: Optional[str],
     table: str,
@@ -3103,8 +3133,10 @@ def clone_message(
     try:
         columns = _table_columns(con, table)
         if not columns:
-            raise EditBlocked(f"表不存在：{table}")
-        source = con.execute(f'select * from "{table}" where local_id=?', (source_local_id,)).fetchone()
+            # 目标会话还没建表（清空历史后常见）→ 这里建，再把源消息从别的库里取
+            _ensure_chat_table(con, table)
+            con.commit()
+        source = _load_source_row(account, table, source_local_id)
         if source is None:
             raise EditBlocked(f"源消息不存在：{table}#{source_local_id}")
         local_type = int(source["local_type"] or 0)

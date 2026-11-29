@@ -470,13 +470,16 @@ def to_plan_items(draft: dict[str, Any], *, start_time: Optional[int] = None) ->
 
     items = []
     for index, (ct, _order, msg) in enumerate(prepared, start=1):
-        items.append(
-            {
-                "index": index,
-                "sender": msg.get("sender") or "me",
-                "type": msg.get("type") or "text",
-                "content": msg.get("content") or "",
-                "create_time": int(ct),
-            }
-        )
+        entry = {
+            "index": index,
+            "sender": msg.get("sender") or "me",
+            "type": msg.get("type") or "text",
+            "content": msg.get("content") or "",
+            "create_time": int(ct),
+        }
+        # 草稿里绑定的素材（/sim 显示的那张）要带进写入计划，否则导入会随机挑
+        media = msg.get("media")
+        if isinstance(media, dict) and media.get("md5"):
+            entry["media"] = dict(media)
+        items.append(entry)
     return items

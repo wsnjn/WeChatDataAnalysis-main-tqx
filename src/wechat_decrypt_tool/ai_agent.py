@@ -443,10 +443,13 @@ def execute_plan(
             create_time = int(raw.get("create_time")) if raw.get("create_time") else None
         except (TypeError, ValueError):
             create_time = None
-        normalized.append(
-            {"sender": sender, "type": kind, "content": content, "create_time": create_time,
-             "sender_username": str(raw.get("sender_username") or "")}
-        )
+        _norm = {"sender": sender, "type": kind, "content": content, "create_time": create_time,
+                 "sender_username": str(raw.get("sender_username") or "")}
+        # 草稿里绑定的具体素材（/sim 里展示给用户的那张）必须带过来
+        _media = raw.get("media")
+        if isinstance(_media, dict) and _media.get("md5"):
+            _norm["media"] = dict(_media)
+        normalized.append(_norm)
 
     # 生成前先用最新库状态重扫一遍素材（微信删聊天记录会连带删图片文件，
     # 旧索引可能指向已不存在的文件），再挑源。
