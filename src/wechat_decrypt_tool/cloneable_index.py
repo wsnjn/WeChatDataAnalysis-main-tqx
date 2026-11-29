@@ -52,6 +52,26 @@ def _fallback_dat(account_dir: Path, chat: str, text: str) -> Optional[Path]:
     return None
 
 
+def _field3_of(packed: bytes) -> str:
+    if not packed:
+        return ""
+    idx = packed.find(b"\x1a")
+    while idx >= 0:
+        pos, shift, length = idx + 1, 0, 0
+        while pos < len(packed):
+            byte = packed[pos]
+            length |= (byte & 0x7F) << shift
+            pos += 1
+            if not byte & 0x80:
+                break
+            shift += 7
+        chunk = packed[pos:pos + length]
+        if chunk.startswith(b'" '):
+            return chunk[2:].decode("utf-8", "ignore")
+        idx = packed.find(b"\x1a", idx + 1)
+    return ""
+
+
 def list_cloneable(account: Optional[str] = None, limit: int = 300) -> list[dict[str, Any]]:
     name, db_path, key_hex = wdb._account_db(account)
     db_path = Path(db_path)
@@ -96,45 +116,69 @@ def list_cloneable(account: Optional[str] = None, limit: int = 300) -> list[dict
         except Exception:  # noqa: BLE001
             return []
 
-        # 消息行
-        wdb.decrypt_db(db_path, key_hex, msg_plain)
-        con = sqlite3.connect(str(msg_plain))
-        con.row_factory = sqlite3.Row
+        # 消息行：微信把消息分在 message_0/1/2… 多个库里，必须逐个扫
         account_dir = db_path.parent.parent.parent
-        tables = [r[0] for r in con.execute("select name from sqlite_master where type='table' and name like 'Msg_%'")]
-        for table in tables:
-            chat = names.get(table, "")
-            if not chat:
-                continue
+        db_files = sorted(db_path.parent.glob("message_*.db")) or [db_path]
+        for db_file in db_files:
+            one_plain = work / f"_clone_idx_{db_file.stem}.db"
             try:
-                rows = con.execute(
-                    f'select local_id, create_time, message_content, WCDB_CT_message_content from "{table}" where local_type=3'
-                ).fetchall()
-            except sqlite3.Error:
-                continue
-            for row in rows:
-                text = wdb._payload_text(row["message_content"], row["WCDB_CT_message_content"]) or ""
-                m = re.search(r'md5="([0-9a-fA-F]{32})"', text)
-                if not m:
-                    continue
-                sizes = ready.get((chat, int(row["local_id"])))
-                if not sizes:
-                    # 新发/新收的图片还没有 Detail 记录，按磁盘上的 .dat 兜底
-                    fallback = _fallback_dat(account_dir, chat, text)
-                    if not fallback:
+                wdb.decrypt_db(db_file, key_hex, one_plain)
+                con = sqlite3.connect(str(one_plain))
+                con.row_factory = sqlite3.Row
+                tables = [r[0] for r in con.execute(
+                    "select name from sqlite_master where type='table' and name like 'Msg_%'")]
+                for table in tables:
+                    chat = names.get(table, "")
+                    if not chat:
                         continue
-                    sizes = {131073: int(fallback.stat().st_size)}
-                out.append({
-                    "md5": m.group(1).lower(),
-                    "chat": chat,
-                    "local_id": int(row["local_id"]),
-                    "create_time": int(row["create_time"]),
-                    "sizes": sizes,
-                    "size": sizes.get(131073, 0),
-                    "payload": text,
-                    "cloneable": True,
-                })
-        con.close()
+                    try:
+                        rows = con.execute(
+                            f'select local_id, create_time, message_content, WCDB_CT_message_content, packed_info_data '
+                            f'from "{table}" where local_type=3'
+                        ).fetchall()
+                    except sqlite3.Error:
+                        continue
+                    for row in rows:
+                        text = wdb._payload_text(row["message_content"], row["WCDB_CT_message_content"]) or ""
+                        m = re.search(r'md5="([0-9a-fA-F]{32})"', text)
+                        if not m:
+                            continue
+                        sizes = ready.get((chat, int(row["local_id"])))
+                        fallback = None
+                        if not sizes:
+                            fallback = _fallback_dat(account_dir, chat, text)
+                        if not sizes and fallback is None:
+                            # 文件名以 packed_info 的 field3 为准（载荷 md5 可能被改过）
+                            try:
+                                f3 = _field3_of(bytes(row["packed_info_data"] or b""))
+                            except Exception:  # noqa: BLE001
+                                f3 = ""
+                            if f3:
+                                candidate = (account_dir / "msg" / "attach"
+                                             / hashlib.md5(chat.encode()).hexdigest()).rglob(f"{f3}.dat")
+                                for path in candidate:
+                                    if path.is_file() and not path.name.endswith(("_t.dat", "_h.dat")):
+                                        fallback = path
+                                        break
+                        if not sizes and fallback is None:
+                            continue
+                        if not sizes:
+                            sizes = {131073: int(fallback.stat().st_size)}
+                        out.append({
+                            "md5": m.group(1).lower(),
+                            "chat": chat,
+                            "local_id": int(row["local_id"]),
+                            "create_time": int(row["create_time"]),
+                            "sizes": sizes,
+                            "size": sizes.get(131073, 0),
+                            "payload": text,
+                            "cloneable": True,
+                        })
+                con.close()
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("[cloneable] 扫描 %s 失败：%s", db_file.name, exc)
+            finally:
+                one_plain.unlink(missing_ok=True)
     finally:
         for p in (msg_plain, res_plain, sess_plain):
             p.unlink(missing_ok=True)
