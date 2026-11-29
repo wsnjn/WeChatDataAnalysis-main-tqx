@@ -314,6 +314,23 @@ def build_index(account: Optional[str] = None) -> dict[str, Any]:
     except Exception as exc:  # noqa: BLE001
         logger.warning("[img-lib] 合并外部图片失败：%s", exc)
 
+    try:
+        _dedupe_by_content(entries, account)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("[img-lib] 画面去重失败：%s", exc)
+
+    # 默认只保留「聊天消息里的图」和「手动导入的图」；
+    # 解密资源目录里的零散照片/重复项默认不进图片库（否则数量虚高）
+    if os.environ.get("WECHAT_TOOL_INCLUDE_RESOURCE_IMAGES") != "1":
+        before = len(entries)
+        entries = {
+            md5: entry for md5, entry in entries.items()
+            if entry.get("source") != "resource" or entry.get("samples")
+        }
+        if before != len(entries):
+            logger.info("[img-lib] 过滤掉 %s 张仅来自解密资源目录的图（可用环境变量打开）",
+                        before - len(entries))
+
     meta = load_meta()
     for md5, entry in entries.items():
         info = meta.get(md5) or {}
@@ -355,6 +372,84 @@ def _load_image_keys(account: Optional[str]) -> tuple[str, int]:
 
 
 RESOURCE_INDEXED = "_resource_indexed_v1"
+
+def _content_md5_of_entry(entry: dict[str, Any], acc_dir: Path) -> str:
+    """算一条图片条目的「画面 md5」（解不开就返回空）。"""
+    import hashlib as _hl
+
+    path: Optional[Path] = None
+    fp = entry.get("file_path")
+    if fp:
+        path = Path(fp)
+    if path is None or not path.is_file():
+        md5 = str(entry.get("md5") or "")
+        cand = imported_dir() / f"{md5}.dat"
+        if cand.is_file():
+            path = cand
+        else:
+            sp = entry.get("source_path")
+            if sp and Path(sp).is_file():
+                path = Path(sp)
+    if path is None or not path.is_file():
+        return ""
+    try:
+        if path.suffix.lower() in {".jpg", ".jpeg", ".png", ".gif", ".webp"}:
+            return _hl.md5(path.read_bytes()).hexdigest()
+        from .media_helpers import _read_and_maybe_decrypt_media
+
+        raw, _mime = _read_and_maybe_decrypt_media(path, account_dir=acc_dir, weixin_root=acc_dir)
+        return _hl.md5(raw).hexdigest()
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def _dedupe_by_content(entries: dict[str, dict[str, Any]], account: Optional[str] = None) -> int:
+    """同一个画面只保留一条（聊天消息优先）。返回去掉的条数。"""
+    try:
+        _name, db_path, _key = wdb._account_db(account)
+        acc_dir = Path(db_path).parent.parent.parent
+    except Exception:  # noqa: BLE001
+        return 0
+
+    def _rank(entry: dict[str, Any]) -> int:
+        if entry.get("samples"):
+            return 0          # 聊天消息里的图，可克隆，最优先
+        if entry.get("imported"):
+            return 2          # 文件夹导入/解密资源
+        return 1
+
+    best: dict[str, dict[str, Any]] = {}
+    dropped = 0
+    for md5, entry in list(entries.items()):
+        content = _content_md5_of_entry(entry, acc_dir)
+        if not content:
+            continue
+        entry["content_md5"] = content
+        keep = best.get(content)
+        if keep is None:
+            best[content] = entry
+            continue
+        if _rank(entry) < _rank(keep):
+            # 新来的更优：丢掉旧的，但保留旧 md5 作为别名
+            keep.setdefault("alias_md5", []).append(md5)
+            dropped += 1
+            best[content] = entry
+        else:
+            keep.setdefault("alias_md5", []).append(md5)
+            dropped += 1
+
+    # 重建 entries：同一画面只留最优那条
+    survivors = {entry["md5"]: entry for entry in best.values()}
+    # 没算成 content md5 的条目原样保留（避免误删）
+    for md5, entry in entries.items():
+        if md5 not in survivors and not entry.get("content_md5"):
+            survivors[md5] = entry
+    entries.clear()
+    entries.update(survivors)
+    if dropped:
+        logger.info("[img-lib] 按画面去重，去掉 %s 条重复（同一张图的不同 md5）", dropped)
+    return dropped
+
 
 def _merge_attach_images(entries: dict[str, dict[str, Any]], account: Optional[str]) -> int:
     """把 attach 目录里的图片 .dat（即使没有消息行）也纳入图片库。"""
@@ -404,6 +499,7 @@ def _merge_attach_images(entries: dict[str, dict[str, Any]], account: Optional[s
                 "note": "",
                 "imported": True,
                 "cloneable": False,
+                "source": "attach",
                 "source_path": str(path),
             }
             added += 1
@@ -444,6 +540,7 @@ def _merge_imported_images(entries: dict[str, dict[str, Any]], account: Optional
             "tags": [],
             "note": "",
             "imported": True,
+            "source": "imported_folder",
             "cloneable": False,
         }
         added += 1
@@ -562,6 +659,7 @@ def _merge_resource_images(entries: dict[str, dict[str, Any]], account: Optional
             "tags": [],
             "note": "",
             "imported": True,
+            "source": "resource",
             "source_path": str(path),
         }
         added += 1
