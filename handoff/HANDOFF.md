@@ -1,4 +1,4 @@
-# 交接总文档（换电脑 / 新会话必读）
+﻿# 交接总文档（换电脑 / 新会话必读）
 
 > 仓库：`https://github.com/wsnjn/WeChatDataAnalysis-main-tqx.git`（分支 `main`）
 > 项目根：`D:\WeChatDataAnalysis-main`（新电脑克隆后路径可不同）
@@ -221,3 +221,22 @@ wxedit 自己的接口（8777）：`/api/state`、`/api/chat`、`/api/insert`、
 - `handoff/shortcuts/` 已包含当前桌面全部 14 个快捷方式
 - `install-shortcuts.ps1` 会同时恢复「微信数据分析工具」「微信编辑器(网页版)」两个快捷方式
 - 另一仓库 `hicccc77/WeFlow`（`D:\weflow`）与上游有差异：本地领先 10 个提交、落后 12 个提交（上游已到 v1.5.0），本轮未改动它
+
+
+---
+
+## 9. 软件备份（GitHub Release，2026-12-18）
+
+三个软件的当前版本（解压即用）：
+
+| 软件 | 版本 | 压缩包 | 大小 |
+|---|---|---|---|
+| 艾可云 (VPN) | 4.1.8 | `aikeyun-4.1.8.zip` | 70.8 MB |
+| Google Chrome | 158.0.8127.109 | `Chrome-158.0.8127.109.zip` | 247.5 MB |
+| DeepSeek Harness | 0.2.0-rc.2 | `DeepSeekHarness-0.2.0-rc.2.zip` | 370.9 MB |
+
+- Release tag：`apps-backup-2026-12-18`（仓库内附件，不是 git 文件 —— 因为单文件 >100MB 无法进仓库）
+- 本地原件：`D:\weflow\_apps_backup\`
+- 一键恢复：`handoff\restore-apps.cmd`（提示输入 GitHub token 后下载并解压）
+- 压缩包文件结构：艾可云 = 艾可云\ ；Chrome = Application\ ；DeepSeek Harness = DeepSeek Harness\
+- 注意：私有仓库附件需要 token；如果新电脑还没装 VPN/Chrome，建议同时把 zip 拷 U 盘 / 网盘备份。
