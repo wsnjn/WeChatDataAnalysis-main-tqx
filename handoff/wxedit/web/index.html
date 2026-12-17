@@ -1,0 +1,1042 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>微信数据库编辑器</title>
+<style>
+  :root{
+    --rail:#f7f7f7; --rail-ico:#7f7f7f; --rail-active:#07c160;
+    --list:#f5f5f5; --list-hover:#ebebeb; --list-active:#07c160;
+    --bg:#f5f5f5; --panel:#ffffff; --line:#e7e7e7; --line-soft:#efefef;
+    --mine:#95ec69; --other:#ffffff;
+    --text:#191919; --sub:#9a9a9a; --green:#07c160; --blue:#576b95;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  html,body{height:100%}
+  body{font:13.5px/1.55 "Microsoft YaHei","PingFang SC",system-ui,sans-serif;color:var(--text);
+       background:var(--bg);overflow:hidden;user-select:none}
+  #app{display:flex;height:100vh}
+
+  /* 左侧导航：浅色 */
+  #rail{width:56px;background:var(--rail);display:flex;flex-direction:column;align-items:center;
+        padding:18px 0 12px;gap:4px;border-right:1px solid var(--line-soft)}
+  #rail .avatar{width:34px;height:34px;border-radius:6px;background:linear-gradient(135deg,#07c160,#0aa34f);
+    color:#fff;display:flex;align-items:center;justify-content:center;font-size:14px;font-weight:600;margin-bottom:16px}
+  #rail .ico{width:36px;height:36px;border-radius:8px;display:flex;align-items:center;justify-content:center;
+    color:var(--rail-ico);cursor:pointer;font-size:18px;transition:.15s}
+  #rail .ico:hover{background:#ececec}
+  #rail .ico.active{color:var(--rail-active)}
+  #rail .spacer{flex:1}
+
+  /* 会话列表 */
+  #list{width:286px;background:var(--list);display:flex;flex-direction:column;border-right:1px solid var(--line-soft)}
+  #list-head{padding:12px 12px 6px;display:flex;gap:6px;align-items:center}
+  #list-head select{flex:1;min-width:0;border:none;border-radius:6px;padding:6px 8px;font-size:12px;
+    background:#e9e9e9;color:#333;outline:none}
+  #list-head button{border:none;background:var(--green);color:#fff;border-radius:6px;padding:6px 12px;
+    font-size:12px;cursor:pointer}
+  #list-head button:hover{filter:brightness(.96)}
+  #searchwrap{padding:0 12px 10px}
+  #search{width:100%;border:none;background:#e9e9e9;border-radius:16px;padding:7px 12px;font-size:12.5px;outline:none}
+  #search::placeholder{color:#a0a0a0}
+  #chats{flex:1;overflow-y:auto}
+  .chat{display:flex;gap:10px;padding:12px 14px;cursor:pointer;align-items:center;position:relative}
+  .chat:hover{background:var(--list-hover)}
+  .chat.active{background:var(--list-active)}
+  .chat.active .name,.chat.active .time,.chat.active .prev{color:#fff}
+  .chat.active .time,.chat.active .prev{opacity:.86}
+  .chat .av{width:40px;height:40px;border-radius:6px;flex:0 0 40px;display:flex;align-items:center;justify-content:center;
+    color:#fff;font-size:15px;font-weight:600;overflow:hidden;background:#c8c8c8}
+  .chat .av img{width:100%;height:100%;object-fit:cover;display:block}
+  .chat .body{flex:1;min-width:0}
+  .chat .top{display:flex;justify-content:space-between;gap:6px;align-items:center}
+  .chat .name{font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#191919}
+  .chat .time{font-size:11px;color:var(--sub);flex:0 0 auto}
+  .chat .prev{font-size:12px;color:var(--sub);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-top:3px}
+  .badge{position:absolute;right:10px;top:8px;background:#fa5151;color:#fff;font-size:10px;border-radius:9px;padding:0 5px}
+
+  /* 聊天主区 */
+  #main{flex:1;display:flex;flex-direction:column;min-width:0;background:var(--bg)}
+  #chat-head{height:60px;display:flex;align-items:center;justify-content:space-between;padding:0 22px;
+    background:#f5f5f5;border-bottom:1px solid var(--line-soft)}
+  #chat-head .t{font-size:16px;font-weight:600;color:#191919}
+  #chat-head .s{font-size:12px;color:var(--sub);margin-left:10px;font-weight:400}
+  #chat-head .tools{display:flex;gap:8px;align-items:center}
+  .btn{border:none;background:#fff;border-radius:5px;padding:6px 12px;font-size:12.5px;cursor:pointer;color:#333;
+    box-shadow:0 0 0 1px var(--line) inset}
+  .btn:hover{background:#fafafa}
+  .btn.primary{background:var(--green);color:#fff;box-shadow:none}
+  .btn.primary:hover{filter:brightness(.96)}
+  .btn:disabled{opacity:.45;cursor:not-allowed}
+  #msgs{flex:1;overflow-y:auto;padding:20px 24px 10px;background:var(--bg)}
+  .day{text-align:center;color:#b2b2b2;font-size:12px;margin:18px 0 14px}
+  .row{display:flex;margin:10px 0;gap:10px;align-items:flex-start}
+  .row.mine{justify-content:flex-end}
+  .row .av2{width:40px;height:40px;border-radius:6px;flex:0 0 40px;display:flex;align-items:center;justify-content:center;
+    color:#fff;font-size:14px;font-weight:600;overflow:hidden;background:#c8c8c8}
+  .row .col{max-width:62%}
+  #msgs:not(.group) .who{display:none}
+  .row .who{font-size:11.5px;color:#a8a8a8;margin:0 2px 4px}
+  .row.mine .col{display:flex;flex-direction:column;align-items:flex-end}
+  .bubble{background:var(--other);border-radius:5px;padding:9px 13px;font-size:14px;line-height:1.55;
+    white-space:pre-wrap;word-break:break-word;position:relative;cursor:context-menu;
+    box-shadow:0 1px 1px rgba(0,0,0,.04)}
+  .row.mine .bubble{background:var(--mine)}
+  .bubble .kind{display:inline-block;font-size:11px;color:var(--blue);background:#eef3ff;border-radius:3px;
+    padding:0 5px;margin-right:5px}
+  .bubble.pending{outline:2px dashed #f0b400;outline-offset:2px}
+  .bubble.marked-del{opacity:.45;text-decoration:line-through;outline:2px dashed #e64340;outline-offset:2px}
+  .empty{color:#b8b8b8;text-align:center;padding:60px}
+
+  /* 输入框 */
+  #composer{padding:0 16px 12px;position:relative;background:var(--bg)}
+  #input-box{background:#fff;border-radius:8px;padding:10px 14px 8px;box-shadow:0 0 0 1px var(--line) inset}
+  #input{width:100%;border:none;outline:none;resize:none;font:14px/1.6 "Microsoft YaHei",sans-serif;
+    min-height:56px;max-height:150px;background:transparent;color:var(--text)}
+  #input::placeholder{color:#b8b8b8}
+  #composer-bar{display:flex;align-items:center;justify-content:space-between;margin-top:4px}
+  .c-tools{display:flex;align-items:center;gap:16px}
+  .c-ico{border:none;background:transparent;font-size:19px;line-height:1;color:#5f6368;cursor:pointer;padding:2px}
+  .c-ico:hover{color:var(--green)}
+  .c-right{display:flex;align-items:center;gap:12px}
+  .send{border:none;background:#e9e9e9;color:#a9a9a9;border-radius:5px;padding:6px 20px;font-size:13px;
+    cursor:not-allowed;transition:.15s}
+  .send.on{background:var(--green);color:#fff;cursor:pointer}
+  .c-panel{display:none;position:absolute;bottom:104px;left:16px;right:16px;background:#fff;border-radius:10px;
+    box-shadow:0 8px 28px rgba(0,0,0,.16);padding:12px;max-height:260px;overflow:auto;z-index:40}
+  .c-panel.on{display:block}
+  .c-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(48px,1fr));gap:6px}
+  .c-cell{height:46px;display:flex;align-items:center;justify-content:center;border-radius:6px;cursor:pointer;
+    font-size:22px;background:#f7f7f7}
+  .c-cell:hover{background:#eef7f1}
+  .c-cell small{font-size:9px;color:#999}
+
+
+  /* 向导 */
+  #wizard{position:fixed;inset:0;background:linear-gradient(160deg,#eefbf3,#f7fdf9 40%,#eafaf1);
+    display:none;align-items:center;justify-content:center;z-index:80;overflow:auto}
+  #wizard.on{display:flex}
+  #wz-card{width:min(900px,94vw);background:#fff;border-radius:14px;box-shadow:0 18px 48px rgba(0,0,0,.10);
+    padding:26px 30px 22px;margin:24px}
+  #wz-head{display:flex;align-items:center;gap:12px;margin-bottom:6px}
+  #wz-logo{width:42px;height:42px;border-radius:10px;background:linear-gradient(135deg,#07c160,#0aa34f);
+    color:#fff;display:flex;align-items:center;justify-content:center;font-size:20px;font-weight:700}
+  #wz-head h2{font-size:19px;color:#111}
+  #wz-head p{font-size:12px;color:#8a8f99;margin-top:2px}
+  #wz-steps{display:flex;align-items:center;gap:8px;margin:18px 0 22px;flex-wrap:wrap}
+  .wz-step{display:flex;align-items:center;gap:7px;font-size:12.5px;color:#9aa0a6}
+  .wz-step i{width:20px;height:20px;border-radius:50%;background:#eceff2;color:#8a8f99;font-style:normal;
+    display:flex;align-items:center;justify-content:center;font-size:11px}
+  .wz-step.active{color:#07c160;font-weight:600}
+  .wz-step.active i{background:#07c160;color:#fff}
+  .wz-step.done i{background:#d6f5e3;color:#07c160}
+  .wz-line{flex:1;height:1px;background:#eceff2;min-width:24px}
+  #wz-body{min-height:260px}
+  .wz-h{font-size:15px;font-weight:600;color:#111;margin-bottom:4px}
+  .wz-sub{font-size:12.5px;color:#8a8f99;margin-bottom:16px}
+  .acc-row{display:flex;align-items:center;gap:12px;padding:12px 14px;border-radius:10px;cursor:pointer;
+    border:1px solid #eef0f2;margin-bottom:10px;transition:.15s}
+  .acc-row:hover{border-color:#c9ecd8;background:#f6fdf9}
+  .acc-row.sel{border-color:#07c160;background:#f0fbf5;box-shadow:0 0 0 1px #07c160 inset}
+  .acc-row .nm{flex:1;font-size:13.5px;color:#111;word-break:break-all}
+  .acc-row .mb{font-size:12px;color:#8a8f99}
+  .tag{font-size:11px;border-radius:4px;padding:1px 6px}
+  .tag.ok{background:#e8f8ef;color:#0aa34f}
+  .tag.no{background:#fdeeee;color:#d9534f}
+  .wz-input{width:100%;border:none;background:#f5f6f7;border-radius:8px;padding:10px 12px;font-size:13px;
+    outline:none;font-family:inherit}
+  .wz-input:focus{box-shadow:0 0 0 1.5px #07c160 inset}
+  .wz-field{margin-bottom:14px}
+  .wz-field label{display:block;font-size:12px;color:#8a8f99;margin-bottom:6px}
+  .wz-msg{font-size:12.5px;margin-top:8px;min-height:18px}
+  .wz-msg.ok{color:#0aa34f}
+  .wz-msg.err{color:#d9534f}
+  .wz-actions{display:flex;justify-content:space-between;align-items:center;margin-top:22px;gap:10px}
+  .wz-actions .right{display:flex;gap:10px}
+  .wz-btn{border:none;border-radius:7px;padding:9px 20px;font-size:13px;cursor:pointer;background:#f2f3f5;color:#444}
+  .wz-btn:hover{background:#eaeced}
+  .wz-btn.primary{background:#07c160;color:#fff}
+  .wz-btn.primary:hover{filter:brightness(.96)}
+  .wz-btn:disabled{opacity:.45;cursor:not-allowed}
+  .wz-spin{display:inline-block;width:13px;height:13px;border:2px solid #cfe9da;border-top-color:#07c160;
+    border-radius:50%;animation:wzspin .8s linear infinite;vertical-align:-2px;margin-right:6px}
+  @keyframes wzspin{to{transform:rotate(360deg)}}
+
+  /* 右键菜单 */
+  #menu{position:fixed;display:none;background:#fff;border-radius:8px;
+    box-shadow:0 6px 24px rgba(0,0,0,.16);padding:6px;min-width:156px;z-index:50}
+  #menu div{padding:8px 14px;font-size:13px;border-radius:5px;cursor:pointer;white-space:nowrap;color:#222}
+  #menu div:hover{background:#f2f2f2}
+  #menu .sep{height:1px;background:#f0f0f0;margin:5px 0;padding:0}
+
+  /* 弹窗 */
+  #mask{position:fixed;inset:0;background:rgba(0,0,0,.32);display:none;align-items:center;justify-content:center;z-index:60}
+  #dlg{background:#fff;border-radius:10px;width:520px;max-width:92vw;padding:22px 24px;
+       box-shadow:0 16px 48px rgba(0,0,0,.22)}
+  #dlg h3{font-size:15px;margin-bottom:14px;color:#191919}
+  #dlg label{display:block;font-size:12px;color:var(--sub);margin:10px 0 5px}
+  #dlg input,#dlg textarea,#dlg select{width:100%;border:none;background:#f5f5f5;border-radius:6px;
+    padding:9px 12px;font-size:13px;font-family:inherit;outline:none;color:#191919}
+  #dlg input:focus,#dlg textarea:focus,#dlg select:focus{box-shadow:0 0 0 1.5px var(--green) inset}
+  #dlg textarea{height:110px;resize:vertical;white-space:pre-wrap}
+  #dlg .hint{font-size:11px;color:#bbb;margin-top:5px}
+  #dlg .actions{display:flex;justify-content:flex-end;gap:10px;margin-top:20px}
+
+  /* 底部状态条 */
+  #status{height:32px;display:flex;align-items:center;justify-content:space-between;padding:0 16px;
+    background:var(--bg);font-size:11.5px;color:#a0a0a0}
+  #status .left{display:flex;gap:14px;align-items:center}
+  #toast{position:fixed;left:50%;top:26px;transform:translateX(-50%);background:rgba(0,0,0,.78);color:#fff;
+    padding:10px 18px;border-radius:8px;font-size:13px;opacity:0;transition:.25s;z-index:99;pointer-events:none;
+    max-width:70vw;white-space:pre-wrap}
+  #toast.show{opacity:1}
+  .pill{background:#fff3cd;color:#8a6d3b;border-radius:10px;padding:2px 9px;font-size:11px}
+
+  /* 素材库 */
+  #libmask{position:fixed;inset:0;background:rgba(0,0,0,.42);display:flex;align-items:center;justify-content:center;z-index:70}
+  #lib{background:#fff;border-radius:12px;width:min(1000px,92vw);height:min(760px,88vh);display:flex;flex-direction:column;
+    box-shadow:0 20px 56px rgba(0,0,0,.26);overflow:hidden}
+  #lib header{display:flex;align-items:center;gap:12px;padding:14px 18px;border-bottom:1px solid var(--line-soft)}
+  #lib header b{font-size:15px}
+  #lib header span{font-size:12px;color:var(--sub);flex:1}
+  #libgrid{flex:1;overflow-y:auto;padding:14px;display:grid;grid-template-columns:repeat(auto-fill,minmax(124px,1fr));gap:10px}
+  #lib footer{padding:10px 18px;border-top:1px solid var(--line-soft);font-size:12px;color:var(--sub)}
+  .tile{border-radius:8px;overflow:hidden;cursor:pointer;background:#f7f7f7;position:relative;
+    box-shadow:0 0 0 1px var(--line-soft) inset}
+  .tile:hover{box-shadow:0 0 0 1.5px var(--green) inset}
+  .tile img{width:100%;height:96px;object-fit:cover;display:block;background:#f0f0f0}
+  .tile .ph{height:96px;align-items:center;justify-content:center;font-size:26px;background:#f2f4f7}
+  .tile .ti{display:flex;justify-content:space-between;padding:5px 7px 0;font-size:11px;color:#444}
+  .tile .td{padding:0 7px 7px;font-size:10px;color:#aaa}
+</style>
+</head>
+<body>
+<div id="app">
+  <div id="rail">
+    <div class="avatar">微</div>
+    <div class="ico active" title="聊天">💬</div>
+    <div class="ico" title="新手向导" onclick="wizardOpen()">🧭</div>
+    <div class="ico" title="素材库" onclick="openLibrary()">🖼</div>
+    <div class="ico" title="待写入" onclick="showPending()">📝</div>
+    <div class="spacer"></div>
+    <div class="ico" title="关于" onclick="toast('本地工具 · 所有数据不出本机')">ⓘ</div>
+  </div>
+
+  <div id="list">
+    <div id="list-head">
+      <select id="accounts"></select>
+      <button onclick="loadAccount()">加载</button>
+    </div>
+    <div id="searchwrap"><input id="search" placeholder="搜索会话" oninput="renderChats()"></div>
+    <div id="chats"></div>
+  </div>
+
+  <div id="main">
+    <div id="chat-head">
+      <div><span class="t" id="chat-title">未选择会话</span><span class="s" id="chat-sub"></span></div>
+      <div class="tools">
+        <span class="pill" id="pending-pill" style="display:none"></span>
+        <button class="btn" onclick="openInsert()">＋ 插入消息</button>
+        <button class="btn" onclick="showPending()">待写入</button>
+        <button class="btn primary" id="btn-write" onclick="writeBack()">写入微信</button>
+      </div>
+    </div>
+    <div id="msgs"><div class="empty">正在加载…</div></div>
+
+    <div id="composer">
+      <div id="input-box">
+        <textarea id="input" placeholder="输入消息，Enter 发送，Shift+Enter 换行"></textarea>
+        <div id="composer-bar">
+          <div class="c-tools">
+            <button class="c-ico" title="表情" onclick="togglePanel('emoji')">&#128522;</button>
+            <button class="c-ico" title="表情包" onclick="togglePanel('sticker')">&#129513;</button>
+            <button class="c-ico" title="文件" onclick="notSupported('发送文件')">&#128193;</button>
+            <button class="c-ico" title="截图" onclick="notSupported('截图')">&#9986;</button>
+            <button class="c-ico" title="语音" onclick="notSupported('语音消息')">&#127908;</button>
+          </div>
+          <div class="c-right">
+            <button class="c-ico" title="语音通话" onclick="notSupported('发起语音通话')">&#9678;</button>
+            <button id="btn-send" class="send" onclick="sendMessage()">发送</button>
+          </div>
+        </div>
+      </div>
+      <div id="panel-emoji" class="c-panel"></div>
+      <div id="panel-sticker" class="c-panel"></div>
+    </div>
+    <div id="status">
+      <div class="left"><span id="st-acc">—</span><span id="st-info"></span></div>
+      <div><span id="st-hint">右键消息可修改</span></div>
+    </div>
+  </div>
+</div>
+
+
+<div id="wizard">
+  <div id="wz-card">
+    <div id="wz-head">
+      <div id="wz-logo">微</div>
+      <div>
+        <h2>把微信记录留在本地</h2>
+        <p>先解密，再查看 / 修改 / 导出。全程离线，不上传任何数据。</p>
+      </div>
+    </div>
+    <div id="wz-steps"></div>
+    <div id="wz-body"></div>
+    <div class="wz-actions">
+      <button class="wz-btn" onclick="closeWizard()">稍后再说</button>
+      <div class="right" id="wz-btns"></div>
+    </div>
+  </div>
+</div>
+
+<div id="menu"></div>
+<div id="mask"><div id="dlg"></div></div>
+<div id="toast"></div>
+
+<script>
+const COLORS = ["#5b8ff9","#61ddaa","#f6bd16","#7262fd","#78d3f8","#ff9d4d","#9661bc","#f6903d","#008685","#f08bb4"];
+let state = {chats:[], account:null, self:"", pending:0};
+let cur = null;          // 当前会话 username
+let currentMessages = [];
+let editing = null;      // 正在编辑的消息
+
+function colorFor(s){let h=0;for(const c of String(s))h=(h*31+c.charCodeAt(0))>>>0;return COLORS[h%COLORS.length];}
+function avatarHtml(url, name, size, radius){
+  const letter = `<div style="width:${size}px;height:${size}px;border-radius:${radius}px;background:${colorFor(name)};`
+    + `color:#fff;display:flex;align-items:center;justify-content:center;font-size:${Math.round(size*0.42)}px;`
+    + `flex:0 0 ${size}px;font-weight:600">${esc(String(name||'?').slice(0,1))}</div>`;
+  if(!url) return letter;
+  const fallback = `<div style="display:none;width:${size}px;height:${size}px;border-radius:${radius}px;`
+    + `background:${colorFor(name)};color:#fff;align-items:center;justify-content:center;`
+    + `font-size:${Math.round(size*0.42)}px;flex:0 0 ${size}px;font-weight:600">${esc(String(name||'?').slice(0,1))}</div>`;
+  return `<img src="${url}" style="width:${size}px;height:${size}px;border-radius:${radius}px;object-fit:cover;display:block;flex:0 0 ${size}px" `
+    + `onerror="this.style.display='none';this.nextElementSibling.style.display='flex'">` + fallback;
+}
+
+function esc(s){return String(s==null?'':s).replace(/[&<>"]/g,m=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[m]));}
+function fmtTime(ts){const d=new Date(ts*1000);const p=n=>String(n).padStart(2,'0');return `${d.getFullYear()}-${p(d.getMonth()+1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;}
+function fmtDay(ts){return fmtTime(ts).slice(0,10);}
+function fmtListTime(ts){
+  if(!ts) return "";
+  const d=new Date(ts*1000), now=new Date();
+  const sameDay = d.toDateString()===now.toDateString();
+  if(sameDay) return fmtTime(ts).slice(11);
+  const y=new Date(now); y.setDate(now.getDate()-1);
+  if(d.toDateString()===y.toDateString()) return "昨天";
+  return `${d.getMonth()+1}月${d.getDate()}日`;
+}
+function toast(msg,ms=2200){const t=document.getElementById('toast');t.textContent=msg;t.classList.add('show');
+  clearTimeout(t._t);t._t=setTimeout(()=>t.classList.remove('show'),ms);}
+
+async function api(path, body){
+  const opt = body ? {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)} : {};
+  const r = await fetch(path, opt);
+  if(!r.ok) throw new Error('HTTP '+r.status);
+  return r.json();
+}
+
+async function boot(){
+  const st = await api('/api/state');
+  document.getElementById('accounts').innerHTML =
+    (st.accounts||[]).map(a=>`<option ${a===st.account?'selected':''}>${esc(a)}</option>`).join('');
+  if(st.account){
+    state = {...state, account:st.account, self:st.self, chats:st.chats||[], pending:st.pending||0};
+    document.getElementById('st-acc').textContent = st.account + '（' + (st.self||'') + '）';
+    renderChats(); setPending(st.pending||0);
+    if(state.chats.length) openChat(state.chats[0].username, false);
+    if(!st.account) wizardOpen();
+  } else {
+    document.getElementById('msgs').innerHTML = '<div class="empty">选择账号后点「加载」</div>';
+  }
+}
+
+async function loadAccount(){
+  const acc = document.getElementById('accounts').value;
+  if(!acc) return toast('没有可用账号（config.json 缺密钥）');
+  toast('正在解密并加载…');
+  try{
+    const r = await api('/api/load', {account:acc});
+    if(!r.ok) return toast(r.error||'加载失败');
+    toast(`已加载 ${r.chats} 个会话`);
+    await boot();
+  }catch(e){ toast('加载失败：'+e.message); }
+}
+
+function renderChats(){
+  const kw = (document.getElementById('search').value||'').trim().toLowerCase();
+  const box = document.getElementById('chats');
+  box.innerHTML = '';
+  state.chats.filter(c=> !kw || c.title.toLowerCase().includes(kw) || c.username.toLowerCase().includes(kw))
+    .forEach(c=>{
+      const d = document.createElement('div');
+      d.className = 'chat' + (c.username===cur?' active':'');
+      d.dataset.u = c.username;
+      d.onclick = ()=>openChat(c.username, true);
+      const av = avatarHtml('/api/avatar?u=' + encodeURIComponent(c.username), c.title, 38, 4);
+      d.innerHTML = av + `<div class="body"><div class="top"><div class="name">${esc(c.title)}</div>
+        <div class="time">${fmtListTime(c.last_ts)}</div></div>
+        <div class="prev">${c.count? c.count+' 条消息' : '本地暂无消息'}</div></div>`;
+      d.addEventListener('contextmenu', ev=>{ ev.preventDefault(); showChatMenu(ev, c); });
+      box.appendChild(d);
+    });
+}
+
+function showChatMenu(ev, c){
+  const menu = document.getElementById('menu');
+  const items = [
+    ['设置显示名', ()=>{ const n = prompt('给这个会话起个显示名（留空恢复原样）', c.title);
+                       if(n!==null) renameChat(c.username, n.trim()); }],
+    ['复制 wxid', ()=>{ navigator.clipboard.writeText(c.username); toast('已复制'); }],
+    ['打开会话', ()=>openChat(c.username, true)],
+  ];
+  menu.innerHTML = '';
+  items.forEach(([label, fn])=>{
+    const d = document.createElement('div');
+    d.textContent = label; d.onclick = ()=>{ hideMenu(); fn(); };
+    menu.appendChild(d);
+  });
+  menu.style.display = 'block';
+  menu.style.left = Math.min(ev.clientX, innerWidth-menu.offsetWidth-8) + 'px';
+  menu.style.top = Math.min(ev.clientY, innerHeight-menu.offsetHeight-8) + 'px';
+}
+
+async function renameChat(username, name){
+  const r = await api('/api/alias', {username, name});
+  if(!r.ok) return toast('保存失败');
+  const c = state.chats.find(x=>x.username===username);
+  if(c) c.title = name || username;
+  renderChats();
+  if(cur===username) document.getElementById('chat-title').textContent = c ? c.title : username;
+  toast('显示名已保存');
+}
+
+async function openChat(username, scrollBottom=true){
+  cur = username;
+  document.querySelectorAll('.chat').forEach(e=>e.classList.toggle('active', e.dataset.u===username));
+  const chat = state.chats.find(c=>c.username===username);
+  document.getElementById('chat-title').textContent = chat ? chat.title : username;
+  document.getElementById('msgs').classList.toggle('group', !!(chat && chat.is_group));
+  document.getElementById('chat-sub').textContent = chat ? `${chat.username} · ${chat.count} 条` : '';
+  document.getElementById('msgs').innerHTML = '<div class="empty">加载中…</div>';
+  const r = await api('/api/messages?chat='+encodeURIComponent(username));
+  currentMessages = r.messages || [];
+  renderMessages(scrollBottom);
+}
+
+function renderMessages(scrollBottom=true){
+  const box = document.getElementById('msgs');
+  box.innerHTML = '';
+  if(!currentMessages.length){
+    box.innerHTML = '<div class="empty">这个会话本地没有消息</div>'; return;
+  }
+  const chat = state.chats.find(c=>c.username===cur);
+  let lastDay = '';
+  currentMessages.forEach(m=>{
+    const day = fmtDay(m.ts);
+    if(day!==lastDay){ lastDay=day; const d=document.createElement('div'); d.className='day'; d.textContent=day; box.appendChild(d); }
+    const row = document.createElement('div');
+    row.className = 'row' + (m.isMe?' mine':'');
+    const who = m.isMe ? '我' : (m.sender || '?');
+    const av = avatarHtml(m.avatar, who, 34, 4);
+    const kindTag = (m.type!==1) ? `<span class="kind">${esc(m.kind)}</span>` : '';
+    const cls = m.pending === 'delete' ? ' marked-del' : (m.pending ? ' pending' : '');
+    const body = `<div class="col"><div class="who">${esc(m.isMe?'我':m.sender)} · ${fmtTime(m.ts).slice(11)}</div>
+      <div class="bubble${cls}" data-id="${m.id}">${kindTag}${esc(m.text)}</div></div>`;
+    row.innerHTML = m.isMe ? body+av : av+body;
+    box.appendChild(row);
+  });
+  box.querySelectorAll('.bubble').forEach(b=>b.addEventListener('contextmenu', onContextMenu));
+  if(scrollBottom) box.scrollTop = box.scrollHeight;
+}
+
+/* ---------------- 右键菜单 ---------------- */
+function onContextMenu(ev){
+  ev.preventDefault();
+  const id = Number(ev.currentTarget.dataset.id);
+  const m = currentMessages.find(x=>x.id===id);
+  if(!m) return;
+  editing = m;
+  const base = m.type & 0xFFFFFFFF;
+  const menu = document.getElementById('menu');
+  const items = [];
+  if(base===50){
+    items.push(['修改通话时间', ()=>openDialog('call-time')]);
+    if(m.duration) items.push(['修改通话时长', ()=>openDialog('call-duration')]);
+    else items.push(['改成已接通并设时长', ()=>openDialog('call-duration')]);
+    items.push(['只看时间', ()=>openDialog('call-time')]);
+  }else{
+    items.push(['修改内容', ()=>openDialog('text')]);
+    items.push(['修改时间', ()=>openDialog('time')]);
+    items.push(['内容 + 时间一起改', ()=>openDialog('both')]);
+  }
+  if(base===3) items.push(['换成素材库里的图片', ()=>openLibrary('pick')]);
+  items.push(['---']);
+  if(m.pending === 'delete') items.push(['撤销删除', ()=>undoDelete(m)]);
+  else items.push(['删除这条消息', ()=>deleteMessage(m)]);
+  items.push(['复制这条内容', ()=>{navigator.clipboard.writeText(m.text); toast('已复制');}]);
+  menu.innerHTML = '';
+  items.forEach(([label, fn])=>{
+    const d = document.createElement('div');
+    if(label==='---'){ d.className='sep'; menu.appendChild(d); return; }
+    d.textContent = label; d.onclick = ()=>{ hideMenu(); fn(); };
+    menu.appendChild(d);
+  });
+  menu.style.display='block';
+  const w = menu.offsetWidth, h = menu.offsetHeight;
+  menu.style.left = Math.min(ev.clientX, innerWidth-w-8) + 'px';
+  menu.style.top = Math.min(ev.clientY, innerHeight-h-8) + 'px';
+}
+function hideMenu(){ document.getElementById('menu').style.display='none'; }
+document.addEventListener('click', hideMenu);
+document.addEventListener('contextmenu', e=>{ if(!e.target.classList.contains('bubble')) hideMenu(); });
+
+/* ---------------- 编辑对话框 ---------------- */
+function openDialog(mode){
+  const m = editing;
+  const mask = document.getElementById('mask'), dlg = document.getElementById('dlg');
+  const timeVal = fmtTime(m.ts);
+  let html = `<h3>${mode.startsWith('call')?'修改通话':'修改消息'}</h3>`;
+  if(mode==='text'||mode==='both'){
+    html += `<label>内容</label><textarea id="f-content">${esc(m.raw ?? m.text)}</textarea>`;
+  }
+  if(mode!=='text'){
+    html += `<label>时间</label><input id="f-time" value="${timeVal}"><div class="hint">格式 YYYY-MM-DD HH:MM:SS</div>`;
+  }
+  if(mode==='call-duration'){
+    html += `<label>通话时长</label><input id="f-dur" value="${m.duration||''}" placeholder="MM:SS，如 03:45；填 0 = 未接通">
+             <div class="hint">只改时长，不动时间</div>`;
+  }
+  html += `<div class="actions"><button class="btn" onclick="closeDialog()">取消</button>
+           <button class="btn primary" onclick="submitDialog('${mode}')">保存修改</button></div>`;
+  dlg.innerHTML = html;
+  mask.style.display = 'flex';
+  const first = dlg.querySelector('textarea,input'); if(first) first.focus();
+}
+function closeDialog(){ document.getElementById('mask').style.display='none'; }
+
+async function submitDialog(mode){
+  const m = editing;
+  const changes = {};
+  const timeEl = document.getElementById('f-time');
+  const contentEl = document.getElementById('f-content');
+  const durEl = document.getElementById('f-dur');
+  if(timeEl) changes.time = timeEl.value.trim();
+  if(contentEl) changes.content = contentEl.value;
+  if(durEl) changes.duration = durEl.value.trim();
+  try{
+    const r = await api('/api/edit', {chat:cur, id:m.id, changes});
+    if(!r.ok) return toast(r.error||'保存失败');
+    closeDialog();
+    toast('已暂存，点「写入微信」才会真正落库');
+    setPending(r.pending);
+    // 局部更新
+    const idx = currentMessages.findIndex(x=>x.id===m.id);
+    if(idx>=0){ currentMessages[idx] = {...currentMessages[idx], ...r.message, pending:true}; }
+    renderMessages(false);
+  }catch(e){ toast('保存失败：'+e.message); }
+}
+
+/* ---------------- 素材库 ---------------- */
+let libPickTarget = null;
+
+function fmtSize(n){
+  if(!n) return '—';
+  if(n < 1024) return n + ' B';
+  if(n < 1024*1024) return (n/1024).toFixed(0) + ' KB';
+  return (n/1024/1024).toFixed(1) + ' MB';
+}
+
+async function openLibrary(mode='browse'){
+  libPickTarget = (mode === 'pick') ? editing : null;
+  toast('正在读取素材库…');
+  let r;
+  try{
+    r = await api('/api/library' + (mode === 'pick' ? '?kind=image' : ''));
+  }catch(e){ return toast('素材库加载失败：'+e.message); }
+  const entries = r.entries || [];
+  const mask = document.createElement('div');
+  mask.id = 'libmask';
+  mask.innerHTML = `<div id="lib">
+    <header><b>素材库</b><span>索引 ${r.total} 项 · 当前显示 ${entries.length} 项 ·
+      密钥 ${r.hasKey ? '已就绪 ✓' : '未设置'}</span>
+      <button class="btn" onclick="document.getElementById('libfile').click()">上传图片</button>
+      <button class="btn" onclick="setImageKey()" title="正常不需要点：素材库会自动从账号信息派生密钥">手动改密钥</button>
+      <button class="btn" onclick="rebuildLibrary(this)">重新扫描</button>
+      <button class="btn" onclick="document.getElementById('libmask').remove()">关闭</button>
+      <input type="file" id="libfile" accept="image/*" style="display:none" onchange="uploadImage(this)">
+    </header>
+    <div id="libgrid"></div>
+    <footer>${mode==='pick'
+      ? '选一张图应用到刚才那条图片消息：文件名和 md5 不变，只替换/生成 .dat 内容，微信同账号同密钥可直接解出。原文件自动备份；本地文件已被微信清掉时会自动补上。'
+      : '素材库已用派生出的图片密钥解密，全部图片可预览。右键图片消息「换成素材库里的图片」即可替换。'}</footer>
+  </div>`;
+  document.body.appendChild(mask);
+  const grid = mask.querySelector('#libgrid');
+  if(!entries.length) grid.innerHTML = '<div class="empty" style="grid-column:1/-1">素材库是空的</div>';
+  entries.forEach(e=>{
+    const d = document.createElement('div');
+    d.className = 'tile';
+    d.title = `${e.rel}\n${fmtSize(e.file_size)} · ${e.date}`;
+    d.innerHTML = `
+      ${e.has_thumb ? `<img src="${e.thumb}" loading="lazy" onerror="this.style.display='none'">` : ''}
+      <div class="ph" style="display:${e.has_thumb ? 'none' : 'flex'}">${e.kind==='video'?'🎬':'🖼'}</div>
+      <div class="ti"><b>${esc(e.md5.slice(0,8))}</b><span>${fmtSize(e.file_size)}</span></div>
+      <div class="td">${esc(e.date)}</div>`;
+    d.onclick = ()=>pickTile(e);
+    grid.appendChild(d);
+  });
+}
+
+async function pickTile(e){
+  if(!libPickTarget){ toast(`${e.md5.slice(0,8)} · ${fmtSize(e.file_size)} · ${e.date}`, 2600); return; }
+  const t = libPickTarget;
+  if(!confirm(`把这条图片消息换成 [${e.md5.slice(0,8)}] ${fmtSize(e.file_size)}？\n\n原图会另存一份。`)) return;
+  try{
+    const r = await api('/api/apply-image', {chat:cur, id:t.id, src_md5:e.md5});
+    if(!r.ok) return toast(r.error || '换图失败');
+    document.getElementById('libmask')?.remove();
+    const idx = currentMessages.findIndex(x=>x.id===t.id);
+    if(idx>=0) currentMessages[idx] = {...currentMessages[idx], ...r.message, pending:true};
+    renderMessages(false);
+    setPending(r.pending);
+    toast('已换图并暂存，点「写入微信」落库');
+  }catch(err){ toast('换图失败：'+err.message); }
+}
+
+async function uploadImage(input){
+  const file = input.files && input.files[0];
+  if(!file) return;
+  toast('正在加密并入库…');
+  const reader = new FileReader();
+  reader.onload = async ()=>{
+    try{
+      const r = await api('/api/library/upload', {name: file.name, data: reader.result});
+      if(!r.ok) return toast(r.error || '上传失败');
+      toast(`已入库：${r.entry.md5.slice(0,8)} · ${fmtSize(r.entry.plain_size)}`, 3000);
+      const mode = libPickTarget ? 'pick' : 'browse';
+      const target = libPickTarget;
+      document.getElementById('libmask')?.remove();
+      libPickTarget = target;
+      await openLibrary(mode);
+    }catch(e){ toast('上传失败：'+e.message); }
+  };
+  reader.readAsDataURL(file);
+  input.value = '';
+}
+
+async function setImageKey(){
+  const key = prompt('手动指定该账号的图片 AES 密钥（16 个字符，例：f38219834c241606）\n\n'
+    + '正常情况不需要填：素材库会自动从账号信息派生（uin + wxid 做 MD5）。\n'
+    + '只在换新账号、自动派生失败、或想覆盖已有密钥时用。\n\n留空 = 清除已保存的密钥。');
+  if(key === null) return;
+  try{
+    const r = await api('/api/image-key', {aes: key.trim()});
+    if(!r.ok) return toast(r.error || '保存失败');
+    if(!r.saved) return toast('已清除图片密钥');
+    toast(`密钥有效：解密成功 ${r.ok} 个，失败 ${r.fail} 个，缩略图 ${r.previews} 张`, 4000);
+    document.getElementById('libmask')?.remove();
+    openLibrary('browse');
+  }catch(e){ toast('设置失败：'+e.message); }
+}
+
+async function rebuildLibrary(btn){
+  btn.disabled = true; btn.textContent = '扫描中…';
+  try{
+    const r = await api('/api/library/rebuild', {});
+    toast(`扫描完成，共 ${r.total} 项`);
+    document.getElementById('libmask')?.remove();
+    openLibrary(libPickTarget ? 'pick' : 'browse');
+  }catch(e){ toast('扫描失败：'+e.message); }
+  finally{ btn.disabled = false; btn.textContent = '重新扫描'; }
+}
+
+/* ---------------- 输入框 ---------------- */
+const TEXT_EMOJIS = ['😊','😂','🤣','😭','😅','🙄','😏','😍','🤔','😴','😡','👍','👌','🙏','💪','🎉',
+                     '❤️','🔥','💰','🌹','🍺','🍜','🐶','🐱','✨','😱','🤝','👀','🤣','😇'];
+
+function notSupported(what){
+  toast(what + '：需要真实媒体文件或服务端凭证，暂未实现。文本 / 表情包 / 转账 / 红包 / 通话可用。');
+}
+
+function togglePanel(kind){
+  const p = document.getElementById('panel-' + kind);
+  const others = document.querySelectorAll('.c-panel');
+  const open = p.classList.contains('on');
+  others.forEach(x=>x.classList.remove('on'));
+  if(open) return;
+  if(kind === 'emoji' && !p.dataset.built){
+    p.innerHTML = '<div class="c-grid">' + TEXT_EMOJIS.map(e=>`<div class="c-cell" onclick="insertText('${e}')">${e}</div>`).join('') + '</div>';
+    p.dataset.built = '1';
+  }
+  if(kind === 'sticker' && !p.dataset.built){
+    p.innerHTML = '<div class="c-grid"><div class="c-cell"><small>加载中</small></div></div>';
+    api('/api/emoji').then(r=>{
+      const list = (r.emojis||[]);
+      if(!list.length){ p.innerHTML = '<div style="color:#999;font-size:13px;padding:8px">本机没有已下载的表情包</div>'; return; }
+      p.innerHTML = `<div style="font-size:12px;color:#999;margin-bottom:8px">表情包 ${list.length} 个（来自表情包库）</div>`
+        + '<div class="c-grid">' + list.map(e=>
+          `<div class="c-cell" title="${e.md5}｜${Math.round((e.size || 0) / 1024)} KB" onclick="sendSticker('${e.md5}',${e.size})"><small>${e.md5.slice(0, 4)}</small></div>`
+        ).join('') + '</div>';
+    }).catch(()=>{ p.innerHTML = '<div style="color:#999;padding:8px">表情包读取失败</div>'; });
+    p.dataset.built = '1';
+  }
+  p.classList.add('on');
+}
+
+function insertText(t){
+  const el = document.getElementById('input');
+  el.value += t;
+  el.focus();
+  updateSendState();
+}
+
+function updateSendState(){
+  const btn = document.getElementById('btn-send');
+  const v = document.getElementById('input').value.trim();
+  btn.classList.toggle('on', !!v);
+}
+
+async function sendMessage(){
+  const el = document.getElementById('input');
+  const text = el.value.trim();
+  if(!text || !cur) return;
+  el.value = ''; updateSendState();
+  try{
+    const r = await api('/api/insert', {chat:cur, side:'me', kind:'text', time:nowStr(), content:text});
+    if(!r.ok) return toast(r.error || '发送失败');
+    currentMessages = r.messages || currentMessages;
+    renderMessages(true);
+    setPending(r.pending);
+    document.querySelectorAll('.c-panel').forEach(x=>x.classList.remove('on'));
+  }catch(e){ toast('发送失败：'+e.message); }
+}
+
+async function sendSticker(md5, size){
+  if(!cur) return;
+  try{
+    const r = await api('/api/insert', {chat:cur, side:'me', kind:'emoji', time:nowStr(), md5:md5, size:size});
+    if(!r.ok) return toast(r.error || '表情发送失败');
+    currentMessages = r.messages || currentMessages;
+    renderMessages(true);
+    setPending(r.pending);
+    document.querySelectorAll('.c-panel').forEach(x=>x.classList.remove('on'));
+  }catch(e){ toast('表情发送失败：'+e.message); }
+}
+
+document.addEventListener('DOMContentLoaded', ()=>{});
+
+/* ---------------- 向导 ---------------- */
+const WZ = { step: 1, accounts: [], account: null, keyOk: false, imgKey: null };
+const WZ_STEPS = ['检测账号', '数据库密钥', '图片密钥', '完成'];
+
+function wizardOpen(){
+  document.getElementById('wizard').classList.add('on');
+  WZ.step = 1;
+  renderWizard();
+  detectAccounts();
+}
+function closeWizard(){
+  document.getElementById('wizard').classList.remove('on');
+}
+function wzSteps(){
+  return WZ_STEPS.map((t,i)=>{
+    const n=i+1;
+    const cls = n===WZ.step ? 'active' : (n<WZ.step ? 'done' : '');
+    return `<div class="wz-step ${cls}"><i>${n<WZ.step?'✓':n}</i>${t}</div>`
+      + (n<WZ_STEPS.length ? '<div class="wz-line"></div>' : '');
+  }).join('');
+}
+function renderWizard(){
+  document.getElementById('wz-steps').innerHTML = wzSteps();
+  const body = document.getElementById('wz-body');
+  const btns = document.getElementById('wz-btns');
+  if(WZ.step === 1){
+    body.innerHTML = `<div class="wz-h">检测本机微信数据</div>
+      <div class="wz-sub">正在扫描 <code id="wz-dir">…</code></div>
+      <div id="wz-accs"><div class="wz-msg"><span class="wz-spin"></span>扫描中…</div></div>`;
+    btns.innerHTML = `<button class="wz-btn" onclick="detectAccounts()">重新检测</button>
+      <button class="wz-btn primary" id="wz-next1" disabled onclick="gotoStep(2)">下一步</button>`;
+  }
+  if(WZ.step === 2){
+    const a = WZ.account || {};
+    body.innerHTML = `<div class="wz-h">数据库解密</div>
+      <div class="wz-sub">输入该账号的 64 位十六进制密钥，点「测试密钥」实测 page-1 HMAC。</div>
+      <div class="wz-field"><label>账号</label>
+        <input class="wz-input" value="${esc(a.account||'')}" readonly></div>
+      <div class="wz-field"><label>数据库路径</label>
+        <input class="wz-input" value="${esc((a.path||'')+'\\db_storage')}" readonly></div>
+      <div class="wz-field"><label>解密密钥</label>
+        <input class="wz-input" id="wz-key" placeholder="64 位十六进制，例如 2c8f795a…" value="${esc(a.key||'')}"></div>
+      <div class="wz-msg" id="wz-keymsg"></div>`;
+    btns.innerHTML = `<button class="wz-btn" onclick="gotoStep(1)">上一步</button>
+      <div class="right" style="display:flex;gap:10px">
+        <button class="wz-btn" id="wz-testbtn" onclick="testKey()">测试密钥</button>
+        <button class="wz-btn primary" id="wz-next2" ${WZ.keyOk?'':'disabled'} onclick="gotoStep(3)">下一步</button>
+      </div>`;
+  }
+  if(WZ.step === 3){
+    const ik = WZ.imgKey;
+    body.innerHTML = `<div class="wz-h">图片密钥</div>
+      <div class="wz-sub">用于解密聊天里的图片（.dat）。可以自动派生，也可以手动填 16 个字符。</div>
+      <div class="wz-field"><label>图片 AES 密钥</label>
+        <input class="wz-input" id="wz-imgkey" placeholder="16 个字符，例如 f38219834c241606" value="${esc(ik?ik.aes:'')}"></div>
+      <div class="wz-msg" id="wz-imgmsg">${ik?'<span class="ok">已派生：uin='+ik.uin+'  xor=0x'+Number(ik.xor).toString(16)+'</span>':''}</div>`;
+    btns.innerHTML = `<button class="wz-btn" onclick="gotoStep(2)">上一步</button>
+      <div class="right" style="display:flex;gap:10px">
+        <button class="wz-btn" id="wz-derivebtn" onclick="deriveImgKey()">自动派生</button>
+        <button class="wz-btn primary" onclick="gotoStep(4)">下一步</button>
+      </div>`;
+  }
+  if(WZ.step === 4){
+    body.innerHTML = `<div class="wz-h">准备就绪</div>
+      <div class="wz-sub">点击「开始使用」会加载该账号的会话与消息。</div>
+      <div class="acc-row sel"><div class="nm">${esc(WZ.account?WZ.account.account:'')}</div>
+        <div class="mb">数据库 ${WZ.account?WZ.account.db_mb:0} MB</div><span class="tag ok">密钥已验证</span></div>
+      <div class="wz-msg" id="wz-finmsg"></div>`;
+    btns.innerHTML = `<button class="wz-btn" onclick="gotoStep(3)">上一步</button>
+      <button class="wz-btn primary" onclick="finishWizard()">开始使用</button>`;
+  }
+}
+function gotoStep(n){ WZ.step = n; renderWizard(); }
+
+async function detectAccounts(){
+  try{
+    const r = await api('/api/detect');
+    if(!r.ok) return toast(r.error||'检测失败');
+    WZ.accounts = r.accounts || [];
+    document.getElementById('wz-dir').textContent = r.data_dir;
+    const box = document.getElementById('wz-accs');
+    if(!WZ.accounts.length){
+      box.innerHTML = '<div class="wz-msg err">没找到任何微信账号目录，请确认微信已登录过并产生数据</div>';
+      return;
+    }
+    box.innerHTML = WZ.accounts.map((a,i)=>
+      `<div class="acc-row" data-i="${i}" onclick="pickAccount(${i})">
+        <div class="nm">${esc(a.account)}<div class="mb">${a.db_mb} MB</div></div>
+        <span class="tag ${a.hasKey?'ok':'no'}">${a.hasKey?'已存密钥':'无密钥'}</span>
+      </div>`).join('');
+  }catch(e){ toast('检测失败：'+e.message); }
+}
+function pickAccount(i){
+  WZ.account = WZ.accounts[i];
+  WZ.keyOk = false;
+  document.querySelectorAll('.acc-row').forEach(el=>el.classList.toggle('sel', Number(el.dataset.i)===i));
+  const btn = document.getElementById('wz-next1');
+  if(btn) btn.disabled = false;
+}
+async function extractDbKey(){
+  const btn = document.getElementById('wz-extbtn');
+  const msg = document.getElementById('wz-keymsg');
+  btn.disabled = true;
+  msg.className = 'wz-msg';
+  msg.innerHTML = '<span class="wz-spin"></span>正在扫描微信进程内存（10-30 秒，需要微信已登录该账号）…';
+  try{
+    const r = await api('/api/extract-dbkey', {account: (WZ.account||{}).account});
+    if(r.ok){
+      msg.className = 'wz-msg ok';
+      msg.textContent = '✓ 已自动提取并验证：' + r.key;
+      document.getElementById('wz-key').value = '（已保存）';
+      WZ.keyOk = true; WZ.account.key = '';
+      const nx = document.getElementById('wz-next2'); if(nx) nx.disabled = false;
+    }else{
+      msg.className = 'wz-msg err';
+      msg.textContent = '✗ ' + (r.error || '没抓到');
+    }
+  }catch(e){ msg.className='wz-msg err'; msg.textContent = '提取失败：'+e.message; }
+  finally{ btn.disabled = false; }
+}
+
+async function testKey(){
+  const key = (document.getElementById('wz-key').value||'').trim();
+  const msg = document.getElementById('wz-keymsg');
+  msg.className = 'wz-msg';
+  msg.innerHTML = '<span class="wz-spin"></span>校验中…';
+  try{
+    const r = await api('/api/test-key', {account: WZ.account.account, key});
+    if(r.ok){
+      msg.className = 'wz-msg ok';
+      msg.textContent = '✓ 密钥正确，已保存到配置';
+      WZ.keyOk = true;
+      WZ.account.key = key;
+      document.getElementById('wz-next2').disabled = false;
+    }else{
+      msg.className = 'wz-msg err';
+      msg.textContent = '✗ ' + (r.error||'校验失败');
+      WZ.keyOk = false;
+      document.getElementById('wz-next2').disabled = true;
+    }
+  }catch(e){ msg.className='wz-msg err'; msg.textContent = '校验失败：'+e.message; }
+}
+async function deriveImgKey(){
+  const btn = document.getElementById('wz-derivebtn');
+  const msg = document.getElementById('wz-imgmsg');
+  btn.disabled = true;
+  msg.className = 'wz-msg';
+  msg.innerHTML = '<span class="wz-spin"></span>正在扫描内存/推导（约 10-60 秒）…';
+  try{
+    const r = await api('/api/derive-imgkey', {account: WZ.account.account});
+    if(r.ok){
+      WZ.imgKey = r;
+      msg.className = 'wz-msg ok';
+      msg.textContent = `✓ 派生成功：aes=${r.aes}  xor=0x${Number(r.xor).toString(16)}  uin=${r.uin}`;
+      document.getElementById('wz-imgkey').value = r.aes;
+    }else{
+      msg.className = 'wz-msg err';
+      msg.textContent = '✗ ' + (r.error||'派生失败') + '（可手动填写）';
+    }
+  }catch(e){ msg.className='wz-msg err'; msg.textContent = '派生失败：'+e.message; }
+  finally{ btn.disabled = false; }
+}
+async function finishWizard(){
+  const msg = document.getElementById('wz-finmsg');
+  msg.className = 'wz-msg';
+  msg.innerHTML = '<span class="wz-spin"></span>正在解密并加载…';
+  try{
+    const r = await api('/api/load', {account: WZ.account.account});
+    if(!r.ok){ msg.className='wz-msg err'; msg.textContent = '✗ '+(r.error||'加载失败'); return; }
+    closeWizard();
+    await boot();
+    toast(`已加载 ${r.chats} 个会话`);
+  }catch(e){ msg.className='wz-msg err'; msg.textContent = '加载失败：'+e.message; }
+}
+
+function nowStr(){
+  const d = new Date(), p = n=>String(n).padStart(2,'0');
+  return `${d.getFullYear()}-${p(d.getMonth()+1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+}
+
+function openInsert(presetKind){
+  if(!cur){ toast('先选一个会话'); return; }
+  const mask = document.getElementById('mask'), dlg = document.getElementById('dlg');
+  dlg.innerHTML = `<h3>插入消息</h3>
+    <label>发送方</label>
+    <select id="i-side">
+      <option value="me">我发出（右侧绿色气泡）</option>
+      <option value="peer">对方发来（左侧白色气泡）</option>
+    </select>
+    <label>类型</label>
+    <select id="i-kind" onchange="switchInsertKind(this.value)">
+      <option value="text">文本</option>
+      <option value="call">语音通话</option>
+      <option value="transfer">微信转账</option>
+      <option value="redpacket">微信红包</option>
+    </select>
+    <label>时间</label><input id="i-time" value="${nowStr()}">
+    <div class="hint">格式 YYYY-MM-DD HH:MM:SS · 会自动按时间排进对话</div>
+    <div id="i-text-wrap"><label>内容</label><textarea id="i-content" placeholder="要插入的消息内容"></textarea></div>
+    <div id="i-call-wrap" style="display:none"><label>通话时长</label>
+      <input id="i-duration" placeholder="MM:SS 或秒数，如 03:45；0 = 未接通">
+      <div class="hint">按真实通话消息格式生成，微信里显示为通话气泡</div></div>
+    <div id="i-pay-wrap" style="display:none">
+      <label>金额（元）</label><input id="i-amount" placeholder="例如 200 或 88.88">
+      <label id="i-memo-label">备注</label><input id="i-memo" placeholder="转账备注 / 红包祝福语">
+      <div class="hint">只生成可显示的气泡与金额，不能真正收付款（本地没有支付凭证）</div>
+    </div>
+    <div class="actions"><button class="btn" onclick="closeDialog()">取消</button>
+      <button class="btn primary" onclick="submitInsert()">插入</button></div>`;
+  mask.style.display = 'flex';
+  if(presetKind){
+    const sel = document.getElementById('i-kind');
+    if(sel){ sel.value = presetKind; switchInsertKind(presetKind); }
+  }
+  const t = document.getElementById('i-time'); if(t) t.focus();
+}
+function switchInsertKind(k){
+  document.getElementById('i-text-wrap').style.display = k==='text' ? 'block' : 'none';
+  document.getElementById('i-call-wrap').style.display = k==='call' ? 'block' : 'none';
+  const pay = document.getElementById('i-pay-wrap');
+  const isPay = (k==='transfer' || k==='redpacket');
+  pay.style.display = isPay ? 'block' : 'none';
+  if(isPay){
+    document.getElementById('i-memo-label').textContent = k==='transfer' ? '备注' : '祝福语';
+    document.getElementById('i-memo').placeholder = k==='transfer' ? '转账备注' : '恭喜发财，大吉大利';
+  }
+}
+async function deleteMessage(m){
+  if(!confirm(`删除这条消息？\n\n${String(m.text).slice(0,80)}\n\n（写入微信前都可以撤销）`)) return;
+  try{
+    const r = await api('/api/delete', {chat:cur, id:m.id});
+    if(!r.ok) return toast(r.error||'删除失败');
+    const idx = currentMessages.findIndex(x=>x.id===m.id);
+    if(idx>=0) currentMessages[idx] = {...currentMessages[idx], ...r.message, pending:'delete'};
+    renderMessages(false);
+    setPending(r.pending);
+    toast('已标记删除，点「写入微信」才会真正从微信里消失');
+  }catch(e){ toast('删除失败：'+e.message); }
+}
+
+async function undoDelete(m){
+  try{
+    const r = await api('/api/undo', {chat:cur, id:m.id});
+    if(!r.ok) return toast(r.error||'撤销失败');
+    const idx = currentMessages.findIndex(x=>x.id===m.id);
+    if(idx>=0) currentMessages[idx] = {...currentMessages[idx], ...r.message};
+    delete currentMessages[idx].pending;
+    renderMessages(false);
+    setPending(r.pending);
+    toast('已撤销删除标记');
+  }catch(e){ toast('撤销失败：'+e.message); }
+}
+
+async function submitInsert(){
+  const body = {chat:cur, side:document.getElementById('i-side').value,
+                kind:document.getElementById('i-kind').value,
+                time:document.getElementById('i-time').value.trim()};
+  const c = document.getElementById('i-content'); if(c && c.offsetParent) body.content = c.value;
+  const d = document.getElementById('i-duration'); if(d && d.offsetParent) body.duration = d.value.trim();
+  const am = document.getElementById('i-amount'); if(am && am.offsetParent){ body.amount = am.value.trim();
+    const me = document.getElementById('i-memo'); if(me) body.memo = me.value.trim(); }
+  try{
+    const r = await api('/api/insert', body);
+    if(!r.ok) return toast(r.error || '插入失败');
+    closeDialog();
+    currentMessages = r.messages || [];
+    renderMessages(false);
+    setPending(r.pending);
+    toast('已插入并暂存，点「写入微信」才会落库');
+  }catch(e){ toast('插入失败：'+e.message); }
+}
+
+function setPending(n){  state.pending = n;
+  const pill = document.getElementById('pending-pill');
+  const btn = document.getElementById('btn-write');
+  pill.style.display = n>0 ? 'inline-block' : 'none';
+  pill.textContent = `待写入 ${n} 条`;
+  btn.disabled = n === 0;
+}
+async function showPending(){
+  const r = await api('/api/pending');
+  if(!r.pending.length){ toast('没有待写入的修改'); return; }
+  const lines = r.pending.slice(0,12).map(p=>`${p.time}  ${p.kind==='call'?'通话':'文本'}  #${p.local_id}`);
+  toast(lines.join('\n'), 3200);
+}
+
+async function writeBack(){
+  if(!confirm('将把暂存的修改写回微信数据库。\n自动备份，需要微信已完全退出。\n\n继续？')) return;
+  toast('正在写入…');
+  try{
+    const r = await api('/api/write', {});
+    if(!r.ok) return toast('写入失败：'+(r.error||''));
+    toast(`写入成功：${r.count} 条，已备份到 ${r.backup}，校验 ${r.integrity}`, 4200);
+    setPending(0);
+    await boot();
+  }catch(e){ toast('写入失败：'+e.message); }
+}
+
+
+document.addEventListener('keydown', e=>{ if(e.key==='Escape'){ closeDialog(); hideMenu(); }});
+document.getElementById('input').addEventListener('input', updateSendState);
+document.getElementById('input').addEventListener('keydown', e=>{
+  if(e.key==='Enter' && !e.shiftKey){ e.preventDefault(); sendMessage(); }
+});
+boot().then(()=>{
+  const m = location.hash.match(/^#chat=(.+)$/);
+  if(m){ const u = decodeURIComponent(m[1]); openChat(u, false); }
+  if(location.hash==='#insert') openInsert();
+  if(location.hash==='#insert=transfer') openInsert('transfer');
+  if(location.hash==='#insert=redpacket') openInsert('redpacket');
+  if(location.hash==='#library') openLibrary('browse');
+});
+</script>
+</body>
+</html>

@@ -1,0 +1,9 @@
+{
+  "keys": {
+    "wxid_a4gwmrninstg22_e12f": "<DB密钥64位hex>",
+    "wxid_z4835krqa8pq12_b0b3": "<DB密钥64位hex>",
+    "wxid_tgz58hoa8ggp22_db74": "<DB密钥64位hex>"
+  },
+  "data_dir": "D:\\xwechat_files",
+  "port": 8777
+}

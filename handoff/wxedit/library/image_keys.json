@@ -1,0 +1,24 @@
+{
+ "wxid_a4gwmrninstg22_e12f": {
+  "uin": 3897715030,
+  "xor": 86,
+  "aes": "f38219834c241606",
+  "verified_with": [
+   "jpeg",
+   "jpeg",
+   "png"
+  ],
+  "found": "2026-11-22 23:15:05"
+ },
+ "wxid_z4835krqa8pq12_b0b3": {
+  "uin": 4017544190,
+  "xor": 254,
+  "aes": "23a8b2a4f3a17975",
+  "verified_with": [
+   "jpeg",
+   "wxgf",
+   "jpeg"
+  ],
+  "found": "2026-11-22 23:15:48"
+ }
+}

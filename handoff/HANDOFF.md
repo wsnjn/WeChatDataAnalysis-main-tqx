@@ -1,9 +1,9 @@
 # 交接总文档（换电脑 / 新会话必读）
 
 > 仓库：`https://github.com/wsnjn/WeChatDataAnalysis-main-tqx.git`（分支 `main`）
-> 项目根：`D:\WeChatDataAnalysis-main`（新电脑克隆后路径可不同，下文路径以根目录为基准）
-> 最后更新：2026-11-26
-> 本轮会话结束时仓库状态：main @ 22a956a（与 origin/main 同步）
+> 项目根：`D:\WeChatDataAnalysis-main`（新电脑克隆后路径可不同）
+> 最后更新：**2026-12-17**
+> 本轮结束时仓库状态：见文末「仓库状态」
 
 ---
 
@@ -14,193 +14,210 @@
 git clone https://github.com/wsnjn/WeChatDataAnalysis-main-tqx.git D:\WeChatDataAnalysis-main
 cd D:\WeChatDataAnalysis-main
 
-# 2) 安装依赖（先看 README.md / 部署说明.md）
-#    Python 侧（uv）、Node 侧（pnpm，frontend 与 desktop）
+# 2) 装依赖（看 README.md / 部署说明.md）
+#    Python: uv   Node: pnpm（frontend、desktop）
 
-# 3) 启动后端（开发用）
+# 3) 恢复桌面快捷方式
+powershell -ExecutionPolicy Bypass -File handoff\install-shortcuts.ps1
+
+# 4) 启动后端（开发用）
 $env:WECHAT_TOOL_PORT='10392'
 uv run --no-sync main.py
 
-# 4) 启动前端（已内置在仓库的 pnpm 脚本）
-pnpm --dir frontend dev        # http://127.0.0.1:3000
-
-# 5) 启动窗口（桌面快捷方式可一键）
-#    或在 desktop 目录：electron.exe .   （ELECTRON_START_URL=http://127.0.0.1:3000/chat）
+# 5) 启动前端与窗口
+pnpm --dir frontend dev          # http://127.0.0.1:3000
+# desktop: electron.exe .   （ELECTRON_START_URL=http://127.0.0.1:3000/chat）
 ```
 
-然后用 `handoff/START-HERE-PROMPT.md` 里的「题词」发给 AI，即可无缝接手。
+然后把 `handoff/START-HERE-PROMPT.md` 里的「题词」粘贴给 AI，即可无缝接手。
 
 ---
 
-## 1. 我们做了什么（按时间线）
+## 1. 我们做了什么（时间线）
 
-| 阶段 | 内容 | 结果 |
+| 阶段 | 内容 | 状态 |
 |---|---|---|
-| 1 | WeChat 4.x 数据库解密、写回（SQLCipher-4） | ✅ 稳定 |
-| 2 | 真实消息编辑：文本写入/改时间/克隆/清空/回滚 | ✅ 稳定 |
+| 1 | 微信 4.x 数据库解密 / 写回（SQLCipher-4，4096 页，reserve 80，PBKDF2-SHA512 256000） | ✅ 稳定 |
+| 2 | 真实消息编辑：文本写入 / 改时间 / 克隆 / 清空 | ✅ 稳定 |
 | 3 | AI 生成聊天记录（9 个月跨度、批量、媒体比例） | ✅ 文字/通话稳定 |
-| 4 | 媒体库（表情/通话/图片池） | ✅ 基本可用 |
-| 5 | **图片插入攻坚（最久）** | ✅ 最终打通（见 §2） |
-| 6 | 图片库页面 `/images` + 侧栏入口 | ✅ 已上线（索引口径仍在收口） |
-| 7 | 聊天输入框 🖼 😊 📞 三个图标 + 弹窗选图 | ✅ 图片可用 |
-| 8 | 待写入队列 + 一键写入 | ✅ 已实现（待验收） |
-| 9 | 表情库清洗、去重、删除、会话范围 | ⚠️ 部分生效（见 §5 任务） |
-| 10 | 数据清理与重新解密流程 | ✅ 已跑通多次 |
+| 4 | 媒体库（表情 / 通话 / 图片池） | ✅ 基本可用 |
+| 5 | **图片插入攻坚（最久，见 §2）** | ✅ 打通，规则见下 |
+| 6 | 图片库页面 `/images` + 侧栏入口 | ✅ |
+| 7 | 聊天输入框 🖼 😊 📞 三个图标 + 弹窗选图 / 表情 / 通话 | ✅ |
+| 8 | 待写入队列 + 一键写入 | ✅ 已实现，待验收 |
+| 9 | 表情库按会话收口（应为 35 个） | ⚠️ 范围过滤未生效 |
+| 10 | **自建 Web 编辑器 wxedit（D:\weflow\wxedit）** | ✅ 独立工具，已打包进 `handoff/wxedit/` |
+| 11 | **图片显示规则查清**（缩略图完整性、md5、field3、索引） | ✅ 见 §2 |
+| 12 | **表情 / 通话 XML 补全** | ✅ 已写脚本 |
+| 13 | **干扰源定位**（WeChatDataAnalysis 自启 + 微信自启） | ✅ 已处理 |
+
+### 本轮新增的关键发现（2026-12 上旬）
+
+1. **图片能不能显示，最终判据是缩略图**：`_t.dat` 解密后必须是完整 JPEG（`FF D8 FF` 开头、`FF D9` 结尾）。扫描账号：可用 30 张，损坏 137 张。
+2. **文件必须放在消息所在年月的目录**：`msg\attach\<md5(会话)>\<YYYY-MM>\Img\`，放错月份微信找不到。
+3. **XML 的 `md5` 必须等于文件内容的 md5**，`length` 等于真实字节数（否则部分客户端不显示）。
+4. **表情消息缺字段会显示异常**：需要 `<emoji md5 type len width height fromusername tousername productid androidmd5 androidlen/>`。
+5. **通话消息缺字段会显示异常**：需要完整 `<voipmsg>`（msg/room_type/red_dot/roomid/roomkey/inviteid/msg_type/timestamp/identity/duration/inviteid64）。
+6. **`message_resource` 里只有 Info 行、没有 Detail 行** → 工具读 size=0 → 报“源图片没有本地文件（索引 size=0）”。必须补 `131073`/`262145` 两行、`status=1`、`size=真实值`。
+7. **干扰源**：`WeChatDataAnalysis` 的 Nuxt dev server（node + esbuild）常驻，后端按需拉起；微信的 `Weixin.exe -autorun` 自启。二者在运行时会**重写整个账号库**，把我们的修改覆盖掉（曾出现 3203→277 条、苏小被清空、131 张独立变体被还原成 2 张）。
+   - 已删除 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\Weixin`（原值备份在 `D:\weflow\backup_reg\weixin_autorun.txt`）
+   - 改库期间必须：退出微信 + 结束 node/esbuild + 结束 WeChatDataAnalysis 的 python + 结束 `wechatdb_broker.exe`
 
 ---
 
 ## 2. 图片插入为什么能成功（核心认知，务必记牢）
 
-权威依据：`D:\weflow\wxedit\微信图片存储与跨会话发送.md`（**先读它**）。
+权威依据：`D:\weflow\wxedit\微信图片存储与跨会话发送.md`（**先读它**）
+另见：`D:\weflow\wxedit\微信数据库修改规则.md`
 
-### 2.1 三层结构，缺一即空白
+### 2.1 四层结构，缺一即空白
+
 ```
-① 消息行   message_0.db → Msg_<md5(会话wxid)> ，local_type=3，message_content 原样
-② 图片文件 msg\attach\<md5(会话)>\<YYYY-MM>\Img\<local_id>_<create_time>.dat（+ _t / _h）
-③ 资源索引 message_resource.db → MessageResourceInfo + MessageResourceDetail
-   type：131073 中图 / 262145 缩略图 / 65537 高清
-   status 必须 = 1（2 = 空白），size 必须是真实字节数
+① 消息行   message_0.db → Msg_<md5(会话 wxid)>，local_type=3
+           WCDB_CT_message_content 必须与内容匹配：明文=0，zstd（28 b5 2f fd）=4
+② 载荷     message_content（XML）里的 md5 / length / aeskey 必须与文件真实一致
+③ 图片文件 msg\attach\<md5(会话)>\<YYYY-MM>\Img\<文件名>.dat（+ _t 缩略图 / _h 高清）
+④ 资源索引 message_resource.db → MessageResourceInfo + MessageResourceDetail
+           type：131073 中图 / 262145 缩略图 / 65537 高清
+           status 必须=1，size 必须=真实字节数
 ```
 
-### 2.2 七条铁律
-1. **载荷原样克隆**：`message_content` 一个字节都不改（md5/aeskey/filekey/cdn 描述符都别动）；
-2. **文件双命名**：`<local_id>_<create_time>.dat`（微信用）+ `<md5>.dat`（本工具 App 预览用）；
-3. **索引 status=1、size=真实**（这是空白的第一号原因）；
-4. **写前退微信** + 杀 `wechatdb_broker.exe` + 停占用库的后端（否则 WinError 5 锁文件）；
-5. **建库排除自造消息**：`server_id ∈ [1.79e18, 2.1e18)` 是本工具写入的，不进素材库（防回灌）；
-6. **库 = 指定会话的媒体镜像**（当前 `_六_六_` = `wxid_tgz58hoa8ggp22`）：会话删了，库跟着删；
-7. **凭空生成的 .dat 微信不认**（永远“已过期”）——只能来自真实消息，或让微信自己下载。
+### 2.2 图片显示的五个硬条件
+
+| # | 条件 | 说明 |
+|---|---|---|
+| ① | `WCDB_CT_message_content` 与内容匹配 | 明文 XML → `0`；zstd 字节流 → `4` |
+| ② | XML `md5` == 解密后图片字节 md5 | `originsourcemd5` 同步 |
+| ③ | `packed_info_data` 的 protobuf **field3** == 图片文件名 | `08 <sender> 10 <recv> 1a <len> '" ' + <名字>` |
+| ④ | 文件存在且索引 `status=1`、`size` 真实 | 文件要在**消息所在年月**目录 |
+| ⑤ | **缩略图 `_t.dat` 是完整 JPEG**（`FF D8 FF`…`FF D9`） | 缩略图坏了 → 选图器灰块、气泡空白 |
 
 ### 2.3 已经验证成功的链路
+
 - 同会话克隆（改时间/换发送方）：✅
-- 跨会话克隆（从 `_六_六_` → 苏智垚/小汐）：✅（微信桌面端 + 手机都能看）
-- App 预览：✅（需要 md5 命名副本，已写入 clone 代码）
-- 新会话（微信还不认识的空会话）：⚠️ 有被微信清表的风险，优先往已有消息的会话写
+- 跨会话克隆（从 `_六_六_` → 苏智垚/小汐）：✅（桌面端 + 手机都能看）
+- App 预览：✅（需 md5 命名副本）
+- 让微信自己从 CDN 下载：✅（只放载荷、不放本地文件；苏小曾靠这条显示）
+- 新会话（微信还不认识的空会话）：⚠️ 有被微信清表的风险
 
 ---
 
-## 3. 代码地图（关键文件）
+## 3. 代码地图
 
-### 后端 `src/wechat_decrypt_tool/`
+### 3.1 WeChatDataAnalysis（`D:\WeChatDataAnalysis-main`）
+
+后端 `src/wechat_decrypt_tool/`：
+
 | 文件 | 作用 |
 |---|---|
-| `wechat_db_write.py` | 解密/写入核心：`decrypt_db`、`encrypt_db`、`install_db`、`verify_all_pages`、`_ensure_wechat_closed`、`_release_native_core`、`clone_image_message`、`send_text_message`、`append_text_messages`、`apply_edits`、`clear_chat`、`_ensure_chat_table`、`copy_media_assets` |
-| `image_library.py` | 图片库索引（md5 聚合、备注/分组/标签/收藏）、预览补齐、导入、prune |
-| `cloneable_index.py` | 可克隆图片清单（消息行 + resource size） |
-| `media_library.py` | 素材库（表情/图片池/通话）、合成消息过滤、删除 |
-| `ai_agent.py` | AI 生成聊天记录（bulk/plan、时间铺排、媒体比例） |
-| `routers/images.py` | 图片库与媒体写入接口（list/rebuild/meta/preview/import/prune/cloneable/message/write/replace） |
-| `routers/ai.py` | AI 生成与素材库接口 |
-| `routers/chat_edit.py` | 消息编辑接口（preflight/apply/send/clone/backups/rollback/clear） |
-| `routers/chat_media.py` | 聊天媒体读取（图片/表情/语音预览） |
-| `media_helpers.py` | 媒体解密（V2 .dat：AES-ECB + XOR）、按 md5 解析文件 |
+| `wechat_db_write.py` | 解密/写入核心：`decrypt_db`、`encrypt_db`、`install_db`、`clone_image_message`、`send_text_message`、`packed_info`、`_ensure_wechat_closed` |
+| `image_library.py` | 图片库索引、预览、导入、prune |
+| `cloneable_index.py` | 可克隆图片清单 |
+| `media_library.py` | 素材库（表情/图片池/通话） |
+| `ai_agent.py` | AI 生成聊天记录 |
+| `routers/images.py` | 图片/媒体接口 |
+| `routers/chat_edit.py` | 消息编辑接口 |
+| `media_helpers.py` | `.dat` 解密（V2：AES-ECB + XOR） |
 
-### 前端 `frontend/`
+前端 `frontend/`：`pages/chat.vue`、`pages/images.vue`、`pages/ai.vue`、`components/chat/ConversationPane.vue`、`stores/chatAccounts.js`。
+
+### 3.2 wxedit（`D:\weflow\wxedit`，已打包到 `handoff/wxedit/`）
+
 | 文件 | 作用 |
 |---|---|
-| `pages/chat.vue` + `components/chat/ConversationPane.vue` | 聊天窗口；输入框下方 🖼 😊 📞 图标、弹窗选素材、**待写入队列 + 一键写入** |
-| `pages/images.vue` | 图片库页面（收藏/标签/分组/导入/清理/预览） |
-| `pages/ai.vue` | AI 生成页 |
-| `composables/useApi.js` | 接口封装（imageLibraryList / imageCloneable / imageWriteMessage / aiMediaItems / aiMediaDelete 等） |
-| `stores/chatAccounts.js` | 当前账号选择（页面取账号必须用这个 store，别用 localStorage） |
-| `assets/css/tailwind.css` | 弹窗/队列/媒体面板样式（不在此组件 scoped 内） |
-| `components/SidebarRail.vue` | 左侧栏（已加「图片库」入口） |
-
-### 数据与配置
-| 路径 | 说明 |
-|---|---|
-| `D:\xwechat_files\<账号目录>\` | 微信原始数据（数据源，别乱删） |
-| `output\databases\<账号>\` | 解密出来的库；`resource\` 是解密图片缓存 |
-| `output\account_keys.json` | 数据库密钥 + 图片密钥（aes/xor） |
-| `output\image_library.json` / `image_meta.json` | 图片库索引 / 备注标签收藏 |
-| `output\media_library.json` / `media_meta.json` | 素材库（表情/图片池/通话） |
-| `output\library_scope.json` / `sticker_scope.json` | 库的会话范围配置 |
-| `output\wechat_edit_backups\<账号>\` | 写库前自动备份 |
-| `output\logs\YYYY\MM\DD\` | 运行日志 |
+| `server.py` | 网页服务 + 全部 API（端口 8777） |
+| `wxdb.py` | 解密/加密/WAL 合并/备份/安装 |
+| `library.py` | 素材库 + `.dat` 解密/加密 |
+| `app.py` | 旧版 Tkinter 界面（回滚按钮已删） |
+| `library.py` / `rebuild_libraries.py` | 图片库 + 表情包库重建 |
+| `normalize_duorou_images.py` | 图片消息规范化（md5/length/CT/field3/索引） |
+| `fix_images_by_thumb.py` | 按“缩略图完好”重指图片 |
+| `fix_emoji_call.py` | 补全表情/通话 XML |
+| `fix_index_sizes.py` | 全账号补齐索引 size |
+| `rebuild_chat_images.py` | 会话被清空后按现有文件重建图片消息 |
+| `make_image_variants.py` | 用可用缩略图生成不同图片变体（减少重复） |
+| `config.json` | 账号/密钥/路径（**不进仓库**，见 config.example.json） |
 
 ---
 
-## 4. 接口速查（写库前都先 `/api/chat/edit/preflight`）
+## 4. 接口速查（写库前先 `/api/chat/edit/preflight`）
 
 | 接口 | 方法 | 用途 |
 |---|---|---|
 | `/api/health` | GET | 健康检查 |
-| `/api/chat/sessions` | GET | 会话列表（`account` 参数） |
-| `/api/chat/messages` | GET | 会话消息 |
+| `/api/chat/sessions` | GET | 会话列表 |
 | `/api/chat/edit/preflight` | GET | 写前预检（微信是否退出） |
 | `/api/chat/edit/send` | POST | 写文本 |
-| `/api/chat/edit/apply` | POST | 改内容/时间 |
-| `/api/chat/edit/clone` | POST | 克隆消息 |
-| `/api/chat/edit/clear` | POST | 清空会话 |
-| `/api/images/message/write` | POST | 写图片/表情/通话（`action=send/replace`，`kind=text/image/sticker/call`，image 支持 `src_chat + src_local_id` 走克隆） |
-| `/api/images/message/replace` | POST | 换图 |
-| `/api/images/list` | GET | 图片库（tags/group/favorite/keyword） |
-| `/api/images/rebuild` | POST | 重建图片库 |
-| `/api/images/meta` | POST | 备注/分组/标签/收藏 |
-| `/api/images/preview` | GET | 图片预览（解密 .dat） |
-| `/api/images/import` | POST | 本地文件夹导入 |
-| `/api/images/prune` | POST | 清理无文件条目 |
-| `/api/images/cloneable` | GET | 可跨会话克隆的图片 |
-| `/api/ai/media/rebuild` | POST | 重建素材库 |
-| `/api/ai/media/items` | GET | 素材列表（kind=sticker/image/call） |
-| `/api/ai/media/item` | DELETE | 删除素材条目 |
-| `/api/ai/bulk` | POST | 批量生成生成聊天记录 |
+| `/api/images/message/write` | POST | 写图片/表情/通话 |
+| `/api/images/list` | GET | 图片库 |
+| `/api/ai/media/items` | GET | 素材列表 |
+
+wxedit 自己的接口（8777）：`/api/state`、`/api/chat`、`/api/insert`、`/api/avatar`、`/api/emoji`、`/api/detect`、`/api/test-key`、`/api/derive-imgkey`、`/api/extract-dbkey`。
 
 ---
 
-## 5. 接下来要做什么（按优先级，含步骤与验收）
+## 5. 接下来要做什么（按优先级）
 
-### 任务 1（最高）表情库 = `_六_六_` 会话实际用过的 35 个
-- 现状：面板/库 52 条 / 41 个（应为 35）；范围过滤没生效。
-- 做法：打开 `media_library.py` 的 `build_library` 行循环（`for row in candidates:`），先算 `allowed = {47 类消息 md5}`（范围会话），循环内 `if kind=="sticker" and md5 not in allowed: continue`；保留「本机 Persist 有文件」校验。
-- 验收：`/api/ai/media/items?kind=sticker` 返回 35。
+### 任务 1 表情库 = 会话实际用过的 35 个
+`media_library.build_library` 先算 `allowed = {47 类消息 md5}`（范围会话），循环内 `if kind=="sticker" and md5 not in allowed: continue`；保留「本机 Persist 有文件」校验。验收：`/api/ai/media/items?kind=sticker` 返回 35。
 
 ### 任务 2 素材库图片池按会话收口
-- 现状 127 条（全账号）；同任务 1 的 allowed 过滤（或只扫 `library_scope.chat`）。
-- 验收：≈ `_六_六_` 图片消息数。
+同样用 allowed 过滤（或只扫 `library_scope.chat`）。
 
 ### 任务 3 图片预览补齐
-- 现状：图片库 7 张里 4 张有预览；3 张微信本地没 `.dat`。
-- 方案 A：微信点开/重发 → 触发下载 → 重建。
-- 方案 B：从 `cache\<YYYY-MM>\Message\<会话hash>\Bubble\<id>_<ct>_b.dat` 解出 JPEG 补位（仅用于预览）。
+3 张无 `.dat` 的图：方案 A 在微信里点开/重发触发下载；方案 B 从 `cache\<年月>\Message\<hash>\Bubble\<id>_<ct>_b.dat` 解出 JPEG 补预览。
 
-### 任务 4 图片库页面标注「可克隆 / 仅预览」
-- `images.vue` 卡片加标签 + 「只看可发送」筛选（接口已返回 `cloneable`）。
+### 任务 4 图片库页面标注「可克隆 / 仅预览」+「只看可发送」
 
-### 任务 5 待写入队列验收
-- 文字/图片/表情/通话入队 → 展开可删 → 一键写入（只退一次微信）→ 自动刷新。
-- 队列键：`localStorage['wda:pending-writes']`。
+### 任务 5 待写入队列验收（`localStorage['wda:pending-writes']`）
 
-### 任务 6 实时横幅
-- 已精简为一行 + 可关；根因 WCDB 实时库未连上（快照模式不影响读写）。
+### 任务 6 表情面板接库（😊 走 `/api/ai/media/items`）
 
-### 任务 7 表情面板接库
-- 😊 已走 `/api/ai/media/items`，待任务 1 后自然只剩 35。
+### 任务 7 避免重复图片
+可用缩略图只有 30 张，54 条消息会循环复用。
+- `make_image_variants.py` 可用现有缩略图生成变体（但被微信重写会还原）；
+- 更根本：修好 137 张坏缩略图。
 
 ---
 
 ## 6. 踩坑清单（别再犯）
 
-1. 凭空造 .dat、拼载荷（改 md5/aeskey）→ 微信空白/已过期；
+1. 凭空造 `.dat`、拼载荷（改 md5/aeskey）→ 微信空白/已过期；
 2. 只复制主图、不写索引或 status=2 → 空白；
-3. 文件名当 md5 用 → 找不到（微信用 `<id>_<ct>`）；
-4. 不杀 broker/不停后端 → session.db WinError 5；
-5. 发过的表情又进库（自造消息无过滤）→ 用 server_id 区间排除；
+3. 文件名当 md5 用 → 找不到（微信用 `<id>_<ct>`，或 packed_info.field3）；
+4. 不杀 broker/不停后端 → WinError 5 锁文件；
+5. 发过的表情又进库 → 用 `server_id` 区间排除（1.79e18–2.1e18）；
 6. 新会话（空表）写图 → 微信启动可能清表；
 7. 用 localStorage 取账号 → 页面显示 0 张（要用 `chatAccounts` store）；
-8. 改后端代码不重启 → 跑旧代码（曾因此丢图）；
+8. 改后端代码不重启 → 跑旧代码；
 9. `_t.dat` 是缩略图，预览接口要跳过；
-10. resource 目录是解密缓存，会混入大量无关图，别把它当素材库。
+10. resource 目录是解密缓存，会混入无关图，别当素材库；
+11. **文件放错月份目录** → 微信找不到；
+12. **缩略图坏** → 选图器灰块、气泡空白；
+13. **`message_resource` 缺 Detail 行** → 工具报“索引 size=0”；
+14. **WeChatDataAnalysis / 微信在跑时改库** → 被覆盖（回滚、变少、变重复）。
 
 ---
 
-## 7. 本机实测参数（换机后密钥可能变，以工具里重新提取为准）
+## 7. 本机实测参数（换机后密钥可能变，以工具重新提取为准）
 
 | 项 | 值 |
 |---|---|
 | 主账号 | `wxid_a4gwmrninstg22`（目录 `wxid_a4gwmrninstg22_e12f`） |
-| 会话 `_六_六_` | `wxid_tgz58hoa8ggp22`（attach 目录 hash `39ca7228be86696ddbeccd2d08e6aa74`） |
+| `_六_六_` | `wxid_tgz58hoa8ggp22` |
+| 多肉 | `wxid_cbfswpuif47p12` |
+| 苏小 | `wxid_mneln9w9075322` |
 | 图片密钥 | aes `f38219834c241606`，xor `0x56` |
 | XML aeskey | `66333832313938333463323431363036` |
-| 图片消息 type | 131073 中图 / 262145 缩略图 / 65537 高清 |
-| 资料参考 | `D:\weflow\wxedit\微信图片存储与跨会话发送.md` |
+| 图片消息 type | 131073 中图 / 262145 缩略 / 65537 高清 |
+| 数据库密钥 | 见 `config.json` / `output/account_keys.json`（换机需重新提取） |
+
+---
+
+## 8. 仓库状态（本轮结束）
+
+- 仓库：`wsnjn/WeChatDataAnalysis-main-tqx`（main 分支）
+- 本轮把 `handoff/wxedit/`（自建编辑器核心代码，约 577 KB）新增进来
+- `handoff/shortcuts/` 已包含当前桌面全部 14 个快捷方式
+- `install-shortcuts.ps1` 会同时恢复「微信数据分析工具」「微信编辑器(网页版)」两个快捷方式
+- 另一仓库 `hicccc77/WeFlow`（`D:\weflow`）与上游有差异：本地领先 10 个提交、落后 12 个提交（上游已到 v1.5.0），本轮未改动它
